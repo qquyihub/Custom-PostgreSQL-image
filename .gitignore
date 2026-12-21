@@ -1,0 +1,4 @@
+.env
+.digest-cache/
+.pending/
+pg_dumpall-*.sql

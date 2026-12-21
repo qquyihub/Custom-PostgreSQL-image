@@ -1,0 +1,8 @@
+.git
+.github
+.digest-cache
+.pending
+.env
+.env.*
+README.md
+pg_dumpall-*.sql

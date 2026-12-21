@@ -1,0 +1,738 @@
+name: PostgreSQL NAS Image
+
+on:
+  # 只有镜像构成、初始化 SQL、预加载配置或本工作流变更才强制重建。
+  push:
+    branches:
+      - main
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - preload.txt
+      - init/**
+      - .github/workflows/docker-publish.yml
+
+  # 每周一运行一次，检查官方基础镜像与所有 pglayers 插件层的 digest。
+  schedule:
+    - cron: "23 2 * * 1"
+
+  # 手动执行：大版本留空时默认构建最新 KEEP_MAJORS 个；也可指定官方仍存在的数字大版本。
+  workflow_dispatch:
+    inputs:
+      force_majors:
+        description: "要构建的 PostgreSQL 大版本，逗号分隔；留空=自动选择最新 3 个，例如 19,17（可选择不在最新 3 个中的官方版本）"
+        required: false
+        default: ""
+        type: string
+      custom_tags:
+        description: "可选的 Docker Hub 额外标签映射，格式 major:tag，逗号分隔，例如 19:pg19-staging,17:pg17-test；留空不添加"
+        required: false
+        default: ""
+        type: string
+
+# 防止同一仓库的两个运行同时检查并竞争同一个日期快照标签。
+concurrency:
+  group: postgres-nas-docker-publish
+  cancel-in-progress: false
+
+env:
+  # Docker Hub 仓库名统一只在这里维护。
+  IMAGE_NAME: postgres-nas
+  # 自动保留最新 N 个官方纯数字 PostgreSQL GA 大版本。
+  KEEP_MAJORS: "3"
+  # 活跃大版本每个保留最近 N 个日期快照。
+  KEEP_SNAPSHOTS: "5"
+  # true：官方 postgres:<major> digest 变化也触发构建；false：只监控插件层。
+  CHECK_BASE_IMAGE: "true"
+  # true：清理已退出滚动矩阵的大版本快照；滚动标签始终不删除。
+  DELETE_RETIRED_MAJORS: "true"
+
+jobs:
+  plan:
+    name: 发现版本与检测上游变化
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    outputs:
+      active_majors: ${{ steps.plan.outputs.active_majors }}
+      cleanup_majors: ${{ steps.plan.outputs.cleanup_majors }}
+      build_majors: ${{ steps.plan.outputs.build_majors }}
+      snapshot_date: ${{ steps.plan.outputs.snapshot_date }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # 缓存目录内按 major 分文件；cache key 带 run_id/run_attempt，避免覆盖不可变缓存。
+      - name: 恢复上一次成功构建的 digest 基线
+        uses: actions/cache/restore@v6
+        with:
+          path: .digest-cache
+          key: postgres-digest-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            postgres-digest-baseline-
+
+      - name: 发现官方 GA 版本并计算 digest 指纹
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_MAJORS: ${{ inputs.force_majors }}
+          CUSTOM_TAGS: ${{ inputs.custom_tags }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p .digest-cache .pending
+          rm -f "${RUNNER_TEMP}/plan-rows.md"
+
+          if [[ ! "${KEEP_MAJORS}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::KEEP_MAJORS 必须是正整数。"
+            exit 1
+          fi
+
+          # 从 Dockerfile 外部层 FROM 行解析插件名，Dockerfile 是唯一插件清单。
+          # Docker 不支持在 COPY --from 的镜像引用值中展开 ARG，因此这里用 FROM :${PG_MAJOR}。
+          plugin_refs="$(grep -E '^[[:space:]]*FROM[[:space:]]+ghcr\.io/pglayers/pgx-' Dockerfile | grep -oE 'ghcr\.io/pglayers/pgx-[a-z0-9_+-]+' | sort -u || true)"
+          if [[ -z "${plugin_refs}" ]]; then
+            echo "::error::Dockerfile 中没有找到 pglayers 插件 COPY 行。"
+            exit 1
+          fi
+          mapfile -t PLUGINS < <(sed 's#^ghcr\.io/pglayers/pgx-##' <<< "${plugin_refs}")
+
+          # Docker Hub 官方 postgres 仓库分页读取全部 tags；next 为空时结束。
+          next_url="https://hub.docker.com/v2/namespaces/library/repositories/postgres/tags?page_size=100"
+          declare -A visited_pages=()
+          all_tag_names=()
+          while [[ -n "${next_url}" ]]; do
+            if [[ -n "${visited_pages[${next_url}]+x}" ]]; then
+              echo "::error::Docker Hub 标签分页 next 出现循环：${next_url}"
+              exit 1
+            fi
+            visited_pages["${next_url}"]=1
+            page_json="$(curl --retry 3 --retry-all-errors --retry-delay 2 -fsSL "${next_url}")"
+            while IFS= read -r tag_name; do
+              [[ -n "${tag_name}" ]] && all_tag_names+=("${tag_name}")
+            done < <(jq -r '.results[]?.name // empty' <<< "${page_json}")
+            next_url="$(jq -r '.next // empty' <<< "${page_json}")"
+          done
+
+          # 纯数字 tag 才是 GA 大版本；自然排除 beta、rc、latest 等标签。
+          all_numeric="$(printf '%s\n' "${all_tag_names[@]}" | awk '/^[0-9]+$/' | sort -rn -u || true)"
+          if [[ -z "${all_numeric}" ]]; then
+            echo "::error::Docker Hub 没有返回任何纯数字 PostgreSQL GA tag，拒绝生成空矩阵。"
+            exit 1
+          fi
+          mapfile -t ALL_OFFICIAL_MAJORS < <(printf '%s\n' "${all_numeric}")
+          top_majors="$(printf '%s\n' "${ALL_OFFICIAL_MAJORS[@]}" | head -n "${KEEP_MAJORS}")"
+          mapfile -t ACTIVE_MAJORS < <(printf '%s\n' "${top_majors}")
+          if [[ "${#ACTIVE_MAJORS[@]}" -eq 0 ]]; then
+            echo "::error::未能生成 PostgreSQL 大版本矩阵。"
+            exit 1
+          fi
+
+          declare -A official_lookup=()
+          for major in "${ALL_OFFICIAL_MAJORS[@]}"; do official_lookup["${major}"]=1; done
+
+          # 手动指定可选择 Docker Hub 官方当前仍存在的任意纯数字 GA 大版本，
+          # 不局限于自动滚动的最新 KEEP_MAJORS 个版本。
+          REQUESTED_MAJORS=()
+          declare -A requested_lookup=()
+          requested="${FORCE_MAJORS//[[:space:]]/}"
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${requested}" ]]; then
+            IFS=',' read -r -a requested_items <<< "${requested}"
+            for requested_major in "${requested_items[@]}"; do
+              if [[ ! "${requested_major}" =~ ^[0-9]+$ ]]; then
+                echo "::error::force_majors 中存在非数字版本：${requested_major}"
+                exit 1
+              fi
+              if [[ -z "${official_lookup[${requested_major}]+x}" ]]; then
+                echo "::error::${requested_major} 不是 Docker Hub 当前存在的官方纯数字 PostgreSQL GA tag。"
+                exit 1
+              fi
+              if [[ -z "${requested_lookup[${requested_major}]+x}" ]]; then
+                REQUESTED_MAJORS+=("${requested_major}")
+                requested_lookup["${requested_major}"]=1
+              fi
+            done
+          fi
+
+          # 本次计划需要处理的版本：定时/push 使用最新 N 个；手动留空也是最新 N 个；
+          # 手动填写时仅处理明确选中的版本。
+          CANDIDATE_MAJORS=("${ACTIVE_MAJORS[@]}")
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${requested}" ]]; then
+            CANDIDATE_MAJORS=("${REQUESTED_MAJORS[@]}")
+          fi
+          declare -A candidate_lookup=()
+          for major in "${CANDIDATE_MAJORS[@]}"; do candidate_lookup["${major}"]=1; done
+
+          # cleanup 在本轮同时管理自动活跃版本与本轮手动选择版本，
+          # 避免刚手动构建一个较旧版本，就在同一次运行中把它的快照删掉。
+          CLEANUP_MAJORS=("${ACTIVE_MAJORS[@]}")
+          declare -A cleanup_lookup=()
+          for major in "${CLEANUP_MAJORS[@]}"; do cleanup_lookup["${major}"]=1; done
+          for major in "${CANDIDATE_MAJORS[@]}"; do
+            if [[ -z "${cleanup_lookup[${major}]+x}" ]]; then
+              CLEANUP_MAJORS+=("${major}")
+              cleanup_lookup["${major}"]=1
+            fi
+          done
+          mapfile -t CLEANUP_MAJORS < <(printf '%s\n' "${CLEANUP_MAJORS[@]}" | sort -rn -u)
+
+          # 自定义标签格式 major:tag，可为本次选中的多个版本分别指定额外 Docker Hub 标签。
+          # 自定义标签不覆盖标准 pg<major> 和 pg<major>-YYYYMMDD，也不允许 latest/裸数字。
+          custom_tags="${CUSTOM_TAGS//[[:space:]]/}"
+          declare -A custom_tag_by_major=()
+          declare -A custom_tag_lookup=()
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${custom_tags}" ]]; then
+            IFS=',' read -r -a custom_items <<< "${custom_tags}"
+            for custom_item in "${custom_items[@]}"; do
+              if [[ "${custom_item}" != *:* ]]; then
+                echo "::error::custom_tags 格式错误：${custom_item}；应为 major:tag。"
+                exit 1
+              fi
+              custom_major="${custom_item%%:*}"
+              custom_tag="${custom_item#*:}"
+              if [[ ! "${custom_major}" =~ ^[0-9]+$ || -z "${candidate_lookup[${custom_major}]+x}" ]]; then
+                echo "::error::自定义标签指定的 major ${custom_major} 不在本次构建选择中。"
+                exit 1
+              fi
+              if [[ ! "${custom_tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+                echo "::error::Docker 标签格式无效：${custom_tag}"
+                exit 1
+              fi
+              if [[ "${custom_tag}" == "latest" || "${custom_tag}" =~ ^[0-9]+$ || "${custom_tag}" =~ ^pg[0-9]+$ || "${custom_tag}" =~ ^pg[0-9]+-[0-9]{8}$ ]]; then
+                echo "::error::自定义标签不能使用 latest、裸数字、标准滚动标签或日期快照标签：${custom_tag}"
+                exit 1
+              fi
+              if [[ -n "${custom_tag_by_major[${custom_major}]+x}" ]]; then
+                echo "::error::同一个 major 只能指定一个自定义标签：${custom_major}"
+                exit 1
+              fi
+              if [[ -n "${custom_tag_lookup[${custom_tag}]+x}" ]]; then
+                echo "::error::自定义 Docker Hub 标签重复：${custom_tag}"
+                exit 1
+              fi
+              custom_tag_by_major["${custom_major}"]="${custom_tag}"
+              custom_tag_lookup["${custom_tag}"]=1
+            done
+          elif [[ "${EVENT_NAME}" != "workflow_dispatch" && -n "${custom_tags}" ]]; then
+            echo "::error::custom_tags 仅支持 workflow_dispatch。"
+            exit 1
+          fi
+
+          # docker manifest inspect --verbose 输出单平台 Digest 或多平台 Digest 列表。
+          # 多平台时取全部 manifest digest，排序后换行输出，避免返回顺序影响指纹。
+          manifest_digests() {
+            local image_ref="$1"
+            local inspect_json
+            if ! inspect_json="$(docker manifest inspect --verbose "${image_ref}" 2>&1)"; then
+              echo "::warning::暂时无法读取 ${image_ref} 的 manifest：${inspect_json}" >&2
+              return 1
+            fi
+            local digests
+            if ! digests="$(jq -er '
+              if type == "array" then
+                [ .[] | (.Digest // .digest // .Descriptor.digest // .descriptor.digest // empty) ]
+                | map(select(type == "string" and length > 0))
+                | sort | join("\n")
+              elif (.Descriptor.digest? // .descriptor.digest? // .Digest? // .digest? // null) != null then
+                (.Descriptor.digest // .descriptor.digest // .Digest // .digest)
+              elif (.manifests? // null) != null then
+                [ .manifests[] | .digest ] | sort | join("\n")
+              else
+                empty
+              end
+            ' <<< "${inspect_json}")"; then
+              echo "::warning::无法从 ${image_ref} 的 manifest 解析 digest。" >&2
+              return 1
+            fi
+            [[ -n "${digests}" ]] || return 1
+            printf '%s\n' "${digests}"
+          }
+
+          # 北京日期只在 plan 生成一次，所有构建分支统一使用该输出。
+          SNAPSHOT_DATE="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          BUILD_MAJORS=()
+          declare -A build_lookup=()
+
+          for major in "${CANDIDATE_MAJORS[@]}"; do
+            rows=()
+            missing_items=()
+
+            if [[ "${CHECK_BASE_IMAGE}" == "true" ]]; then
+              if digest="$(manifest_digests "postgres:${major}")"; then
+                rows+=("base=${digest//$'\n'/,}")
+              else
+                rows+=("base=MISSING")
+                missing_items+=("base")
+              fi
+            else
+              rows+=("base=SKIPPED_BY_CHECK_BASE_IMAGE")
+            fi
+
+            for plugin in "${PLUGINS[@]}"; do
+              image_ref="ghcr.io/pglayers/pgx-${plugin}:${major}"
+              if digest="$(manifest_digests "${image_ref}")"; then
+                rows+=("${plugin}=${digest//$'\n'/,}")
+              else
+                rows+=("${plugin}=MISSING")
+                missing_items+=("${plugin}")
+              fi
+            done
+
+            # 每个大版本单独保存可读组件列表；整个文件排序后再做 SHA-256 指纹。
+            printf '%s\n' "${rows[@]}" | LC_ALL=C sort > ".pending/pg${major}.txt"
+            fingerprint="$(sha256sum ".pending/pg${major}.txt" | awk '{print $1}')"
+            baseline_file=".digest-cache/pg${major}.txt"
+            changed_items=()
+            while IFS='=' read -r component new_value; do
+              old_value=""
+              if [[ -f "${baseline_file}" ]]; then
+                old_value="$(awk -F= -v key="${component}" '$1 == key { sub(/^[^=]*=/, ""); print; exit }' "${baseline_file}")"
+              fi
+              if [[ "${old_value}" != "${new_value}" ]]; then
+                changed_items+=("${component}")
+              fi
+            done < ".pending/pg${major}.txt"
+
+            action="SKIP"
+            reason="所有上游 digest 与上次成功构建基线一致"
+
+            case "${EVENT_NAME}" in
+              push)
+                action="BUILD"
+                reason="push main 命中 paths，强制构建全部滚动版本"
+                ;;
+              workflow_dispatch)
+                action="BUILD"
+                if [[ -z "${requested}" ]]; then
+                  reason="workflow_dispatch 留空，强制构建最新 ${KEEP_MAJORS} 个官方 GA 大版本"
+                else
+                  reason="workflow_dispatch 手动指定构建该官方大版本"
+                fi
+                ;;
+              schedule)
+                if [[ "${#missing_items[@]}" -gt 0 ]]; then
+                  action="BUILD"
+                  reason="插件/基础层 manifest 不可读，安排重试：${missing_items[*]}"
+                elif [[ ! -f "${baseline_file}" ]]; then
+                  action="BUILD"
+                  reason="没有历史成功构建基线，执行首次构建"
+                elif [[ "${#changed_items[@]}" -gt 0 ]]; then
+                  action="BUILD"
+                  reason="digest 变化：${changed_items[*]}"
+                fi
+                ;;
+            esac
+
+            # 把每个版本的动作写入 job summary，方便直接查看变化来源。
+            {
+              echo "| ${major} | ${action} | ${fingerprint:0:12} | ${reason} |"
+            } >> "${RUNNER_TEMP}/plan-rows.md"
+
+            if [[ "${action}" == "BUILD" ]]; then
+              BUILD_MAJORS+=("${major}")
+              build_lookup["${major}"]=1
+            fi
+          done
+
+          active_json="$(printf '%s\n' "${ACTIVE_MAJORS[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+          cleanup_json="$(printf '%s\n' "${CLEANUP_MAJORS[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+          build_json="$(printf '%s\n' "${BUILD_MAJORS[@]:-}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+
+          {
+            echo "active_majors=${active_json}" >> "${GITHUB_OUTPUT}"
+            echo "cleanup_majors=${cleanup_json}" >> "${GITHUB_OUTPUT}"
+            echo "build_majors=${build_json}" >> "${GITHUB_OUTPUT}"
+            echo "snapshot_date=${SNAPSHOT_DATE}" >> "${GITHUB_OUTPUT}"
+          }
+
+          # Job Summary：插件清单、所有官方 GA tag、活跃矩阵和逐版本动作。
+          {
+            echo "## PostgreSQL NAS 镜像构建计划"
+            echo
+            echo "- **IMAGE_NAME：** \`${IMAGE_NAME}\`"
+            echo "- **插件清单（从 Dockerfile 解析）：** \`${PLUGINS[*]}\`"
+            echo "- **Docker Hub 官方纯数字 major tags：** \`${ALL_OFFICIAL_MAJORS[*]}\`"
+            echo "- **本次活跃滚动矩阵：** \`${ACTIVE_MAJORS[*]}\`"
+            echo "- **本次计划检查/构建版本：** \`${CANDIDATE_MAJORS[*]}\`"
+            echo "- **本轮快照保留管理版本：** \`${CLEANUP_MAJORS[*]}\`"
+            echo "- **自定义标签映射：** \`${custom_tags:-无}\`"
+            echo "- **本次统一快照日期（Asia/Shanghai）：** \`${SNAPSHOT_DATE}\`"
+            echo "- **CHECK_BASE_IMAGE：** \`${CHECK_BASE_IMAGE}\`"
+            echo
+            echo "| PG major | 动作 | digest SHA-256 前 12 位 | 原因 |"
+            echo "|---:|---|---|---|"
+            if [[ -f "${RUNNER_TEMP}/plan-rows.md" ]]; then cat "${RUNNER_TEMP}/plan-rows.md"; fi
+            echo
+            echo "**最终 build_majors：** \`${BUILD_MAJORS[*]:-(空数组，build-push 将 Skipped)}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      # 把旧基线和本轮待提交 digest 一起传给 cleanup job。
+      # 只有对应 PG major 构建成功后，cleanup 才会把该版本 pending 文件晋升为新基线。
+      - name: 上传 plan 状态（digest 基线与待提交指纹）
+        uses: actions/upload-artifact@v7
+        with:
+          name: plan-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .digest-cache/
+            .pending/
+          if-no-files-found: error
+          retention-days: 3
+          include-hidden-files: true
+
+  build-push:
+    name: 构建并推送 PG ${{ matrix.pg_major }}
+    needs: plan
+    if: ${{ needs.plan.outputs.build_majors != '[]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # 创建/更新构建失败 Issue 必须显式授予 issues: write。
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_major: ${{ fromJSON(needs.plan.outputs.build_majors) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: 设置 Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: 登录 Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # 快照 tag 按日期命名，同一天重复运行时不能覆盖已经存在的快照。
+      # 如果当天快照已存在，metadata-action 只生成滚动 tag，仍正常更新镜像。
+      - name: 检查当天快照标签是否已存在
+        id: snapshot
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          PG_MAJOR: ${{ matrix.pg_major }}
+          SNAPSHOT_DATE: ${{ needs.plan.outputs.snapshot_date }}
+        run: |
+          set -Eeuo pipefail
+          # 按需求兼容旧版 /v2/users/login；Docker 官方已将其标记为 Deprecated，失败时回退新接口。
+          legacy_login_json="$(jq -nc --arg username "${DOCKERHUB_USERNAME}" --arg password "${DOCKERHUB_TOKEN}" '{username:$username,password:$password}')"
+          jwt=""
+          if legacy_response="$(curl --retry 3 --retry-all-errors --retry-delay 2 -fsSL \
+            -H 'Content-Type: application/json' -X POST --data "${legacy_login_json}" \
+            https://hub.docker.com/v2/users/login/ 2>/dev/null)"; then
+            jwt="$(jq -r '.token // empty' <<< "${legacy_response}" 2>/dev/null || true)"
+          fi
+          if [[ -z "${jwt}" ]]; then
+            current_login_json="$(jq -nc --arg identifier "${DOCKERHUB_USERNAME}" --arg secret "${DOCKERHUB_TOKEN}" '{identifier:$identifier,secret:$secret}')"
+            jwt="$(curl --retry 3 --retry-all-errors --retry-delay 2 -fsSL \
+              -H 'Content-Type: application/json' -X POST --data "${current_login_json}" \
+              https://hub.docker.com/v2/auth/token | jq -er '.access_token')"
+          fi
+          snapshot_tag="pg${PG_MAJOR}-${SNAPSHOT_DATE}"
+          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${jwt}" \
+            "https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories/${IMAGE_NAME}/tags/${snapshot_tag}")"
+          case "${status}" in
+            200)
+              echo "exists=true" >> "${GITHUB_OUTPUT}"
+              echo "::notice::${snapshot_tag} 已存在；为保护不可变快照，本次只推送滚动标签。"
+              ;;
+            404)
+              echo "exists=false" >> "${GITHUB_OUTPUT}"
+              ;;
+            *)
+              echo "::error::查询快照 ${snapshot_tag} 失败，Docker Hub HTTP ${status}。"
+              exit 1
+              ;;
+          esac
+
+      # 将 workflow_dispatch 的 major:tag 映射解析为当前矩阵版本的额外标签。
+      - name: 解析可选的自定义 Docker Hub 标签
+        id: custom-tag
+        shell: bash
+        env:
+          CUSTOM_TAGS: ${{ inputs.custom_tags }}
+          PG_MAJOR: ${{ matrix.pg_major }}
+        run: |
+          set -Eeuo pipefail
+          custom_tags="${CUSTOM_TAGS//[[:space:]]/}"
+          resolved_tag=""
+          if [[ -n "${custom_tags}" ]]; then
+            IFS=',' read -r -a mappings <<< "${custom_tags}"
+            for mapping in "${mappings[@]}"; do
+              mapping_major="${mapping%%:*}"
+              mapping_tag="${mapping#*:}"
+              if [[ "${mapping_major}" == "${PG_MAJOR}" ]]; then
+                resolved_tag="${mapping_tag}"
+                break
+              fi
+            done
+          fi
+          echo "tag=${resolved_tag}" >> "${GITHUB_OUTPUT}"
+
+      # 双标签：滚动 pg<major> 每次覆盖；日期快照只在不存在时创建；自定义别名按需附加。
+      - name: 生成镜像标签与 OCI 元数据
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=pg${{ matrix.pg_major }}
+            type=raw,value=pg${{ matrix.pg_major }}-${{ needs.plan.outputs.snapshot_date }},enable=${{ steps.snapshot.outputs.exists == 'false' }}
+            type=raw,value=${{ steps.custom-tag.outputs.tag }},enable=${{ steps.custom-tag.outputs.tag != '' }}
+          flavor: |
+            latest=false
+
+      - name: 构建并推送 linux/amd64 镜像
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            PG_MAJOR=${{ matrix.pg_major }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # 每个 PostgreSQL major 使用独立 GHA BuildKit 缓存 scope。
+          cache-from: type=gha,scope=${{ matrix.pg_major }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.pg_major }}
+
+      # 该标记只有在本版本镜像成功推送后才上传；cleanup 用它决定是否晋升 digest 基线。
+      - name: 记录成功构建的大版本
+        if: success()
+        shell: bash
+        env:
+          PG_MAJOR: ${{ matrix.pg_major }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "${RUNNER_TEMP}/built-marker"
+          printf '%s\n' "${PG_MAJOR}" > "${RUNNER_TEMP}/built-marker/pg${PG_MAJOR}.txt"
+
+      - name: 上传成功构建标记
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: built-pg${{ matrix.pg_major }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/built-marker/pg${{ matrix.pg_major }}.txt
+          if-no-files-found: error
+          retention-days: 3
+
+      # 某个 PG major 构建失败时创建同标题 Issue；已有同标题未关闭 Issue 则追加评论。
+      - name: 创建或更新构建失败 Issue
+        if: failure()
+        uses: actions/github-script@v9
+        env:
+          PG_MAJOR: ${{ matrix.pg_major }}
+          SNAPSHOT_DATE: ${{ needs.plan.outputs.snapshot_date }}
+        with:
+          script: |
+            const title = "[PostgreSQL NAS] 自定义镜像构建失败";
+            const body = [
+              `PostgreSQL **${process.env.PG_MAJOR}** 的自定义镜像构建或推送失败。`,
+              "",
+              `- 快照日期：\`${process.env.SNAPSHOT_DATE}\`（Asia/Shanghai）`,
+              `- 工作流运行：${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`, 
+              "- 请首先核对 pglayers 官方扩展目录/支持矩阵，确认 Dockerfile 中列出的全部插件是否都已发布该 PostgreSQL 大版本的镜像层。",
+              "- 同时检查 Docker Hub Secrets、Dockerfile 构建日志与 PostgreSQL 版本兼容性。",
+              "",
+              "本 Issue 由 GitHub Actions 自动创建；后续同标题失败会追加评论，不重复创建开放 Issue。"
+            ].join("\n");
+            const { owner, repo } = context.repo;
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: "open",
+              per_page: 100
+            });
+            const existing = issues.find(issue => !issue.pull_request && issue.title === title);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: existing.number,
+                body
+              });
+              core.info(`已向现有 Issue #${existing.number} 追加本次 PG${process.env.PG_MAJOR} 构建失败信息。`);
+            } else {
+              const created = await github.rest.issues.create({ owner, repo, title, body });
+              core.info(`已创建构建失败 Issue #${created.data.number}。`);
+            }
+
+  cleanup-snapshots:
+    name: 清理快照并提交成功构建基线
+    needs:
+      - plan
+      - build-push
+    # build-push 即使因空矩阵而 Skipped，也执行 cleanup；plan 失败则不做任何破坏性操作。
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: 下载 plan 状态
+        uses: actions/download-artifact@v8
+        with:
+          name: plan-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plan-state
+
+      - name: 下载成功构建标记（失败或空矩阵时允许没有标记）
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: built-pg*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/built-markers
+          merge-multiple: true
+
+      - name: 仅晋升成功构建版本的 digest 基线
+        id: promote
+        shell: bash
+        env:
+          ACTIVE_MAJORS: ${{ needs.plan.outputs.cleanup_majors }}
+        run: |
+          set -Eeuo pipefail
+          cd "${GITHUB_WORKSPACE}"
+          cp -a "${RUNNER_TEMP}/plan-state/." .
+          mkdir -p .digest-cache .pending
+          updated=false
+          shopt -s nullglob
+          for marker in "${RUNNER_TEMP}"/built-markers/pg*.txt; do
+            file_name="$(basename "${marker}")"
+            major="${file_name#pg}"
+            major="${major%.txt}"
+            if [[ -f ".pending/pg${major}.txt" ]]; then
+              cp ".pending/pg${major}.txt" ".digest-cache/pg${major}.txt"
+              echo "::notice::PG${major} 构建成功，已将新 digest 基线加入待保存缓存。"
+              updated=true
+            else
+              echo "::warning::PG${major} 有成功标记，但没有找到对应 pending digest 文件。"
+            fi
+          done
+          echo "updated=${updated}" >> "${GITHUB_OUTPUT}"
+
+      # cache key 包含 run_id；仅成功推送的版本会晋升基线，失败版本下周会重新触发构建。
+      - name: 保存成功构建后的 digest 基线
+        if: ${{ steps.promote.outputs.updated == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: .digest-cache
+          key: postgres-digest-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Docker Hub 登录并分页读取仓库标签
+        id: hub-tags
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          ACTIVE_MAJORS: ${{ needs.plan.outputs.cleanup_majors }}
+        run: |
+          set -Eeuo pipefail
+          # 先走指定的旧 JWT 登录路径；Docker 当前文档已将其 Deprecated，失败时回退 /v2/auth/token。
+          legacy_login_json="$(jq -nc --arg username "${DOCKERHUB_USERNAME}" --arg password "${DOCKERHUB_TOKEN}" '{username:$username,password:$password}')"
+          HUB_JWT=""
+          if legacy_response="$(curl --retry 3 --retry-all-errors --retry-delay 2 -fsSL \
+            -H 'Content-Type: application/json' -X POST --data "${legacy_login_json}" \
+            https://hub.docker.com/v2/users/login/ 2>/dev/null)"; then
+            HUB_JWT="$(jq -r '.token // empty' <<< "${legacy_response}" 2>/dev/null || true)"
+          fi
+          if [[ -z "${HUB_JWT}" ]]; then
+            current_login_json="$(jq -nc --arg identifier "${DOCKERHUB_USERNAME}" --arg secret "${DOCKERHUB_TOKEN}" '{identifier:$identifier,secret:$secret}')"
+            HUB_JWT="$(curl --retry 3 --retry-all-errors --retry-delay 2 -fsSL \
+              -H 'Content-Type: application/json' -X POST --data "${current_login_json}" \
+              https://hub.docker.com/v2/auth/token | jq -er '.access_token')"
+          fi
+          echo "::add-mask::${HUB_JWT}"
+          printf '%s' "${HUB_JWT}" > "${RUNNER_TEMP}/dockerhub-jwt.txt"
+
+          next_url="https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories/${IMAGE_NAME}/tags?page_size=100"
+          : > "${RUNNER_TEMP}/dockerhub-tags.txt"
+          declare -A visited_pages=()
+          while [[ -n "${next_url}" ]]; do
+            if [[ -n "${visited_pages[${next_url}]+x}" ]]; then
+              echo "::error::Docker Hub 标签分页 next 出现循环：${next_url}"
+              exit 1
+            fi
+            visited_pages["${next_url}"]=1
+            page_json="$(curl --retry 3 --retry-all-errors --retry-delay 2 -fsSL \
+              -H "Authorization: Bearer ${HUB_JWT}" "${next_url}")"
+            jq -r '.results[]?.name // empty' <<< "${page_json}" >> "${RUNNER_TEMP}/dockerhub-tags.txt"
+            next_url="$(jq -r '.next // empty' <<< "${page_json}")"
+          done
+          sort -u -o "${RUNNER_TEMP}/dockerhub-tags.txt" "${RUNNER_TEMP}/dockerhub-tags.txt"
+
+      - name: 按保留策略删除过期快照
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          ACTIVE_MAJORS: ${{ needs.plan.outputs.cleanup_majors }}
+        run: |
+          set -Eeuo pipefail
+          HUB_JWT="$(cat "${RUNNER_TEMP}/dockerhub-jwt.txt")"
+          if [[ ! "${KEEP_SNAPSHOTS}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::KEEP_SNAPSHOTS 必须是正整数。"
+            exit 1
+          fi
+
+          mapfile -t active_majors < <(jq -r '.[]' <<< "${ACTIVE_MAJORS}")
+          declare -A active_lookup=()
+          for major in "${active_majors[@]}"; do active_lookup["${major}"]=1; done
+
+          declare -A snapshot_files=()
+          retired_snapshots=()
+          while IFS= read -r tag; do
+            [[ -n "${tag}" ]] || continue
+            if [[ "${tag}" =~ ^pg([0-9]+)-([0-9]{8})$ ]]; then
+              major="${BASH_REMATCH[1]}"
+              date_part="${BASH_REMATCH[2]}"
+              if [[ -n "${active_lookup[${major}]+x}" ]]; then
+                file="${RUNNER_TEMP}/snapshots-pg${major}.txt"
+                printf '%s %s\n' "${date_part}" "${tag}" >> "${file}"
+                snapshot_files["${major}"]="${file}"
+              elif [[ "${DELETE_RETIRED_MAJORS}" == "true" ]]; then
+                retired_snapshots+=("${tag}")
+              fi
+            elif [[ "${tag}" =~ ^pg[0-9]+$ ]]; then
+              # 滚动标签永不删除（包括已退出当前三版本矩阵的旧 major）。
+              echo "保留滚动标签：${tag}"
+            fi
+          done < "${RUNNER_TEMP}/dockerhub-tags.txt"
+
+          delete_tag() {
+            local tag="$1"
+            local delete_url="https://hub.docker.com/v2/repositories/${DOCKERHUB_USERNAME}/${IMAGE_NAME}/tags/${tag}/"
+            # 旧版标签 DELETE 通常使用 JWT scheme；若当前 /v2/auth/token 返回的 Bearer token 不接受，自动再试一次 Bearer。
+            if curl --retry 3 --retry-all-errors --retry-delay 2 -fsS \
+              -X DELETE -H "Authorization: JWT ${HUB_JWT}" "${delete_url}" >/dev/null; then
+              echo "已删除快照：${tag}"
+            elif curl --retry 3 --retry-all-errors --retry-delay 2 -fsS \
+              -X DELETE -H "Authorization: Bearer ${HUB_JWT}" "${delete_url}" >/dev/null; then
+              echo "已删除快照：${tag}"
+            else
+              echo "::warning::删除快照失败（不阻断其他清理）：${tag}"
+            fi
+          }
+
+          # 活跃 major：每个 major 按 YYYYMMDD 倒序保留最近 KEEP_SNAPSHOTS 个。
+          for major in "${active_majors[@]}"; do
+            file="${snapshot_files[${major}]:-}"
+            [[ -n "${file}" && -f "${file}" ]] || continue
+            mapfile -t sorted_tags < <(sort -r "${file}" | awk '{print $2}')
+            for ((index=KEEP_SNAPSHOTS; index<${#sorted_tags[@]}; index++)); do
+              delete_tag "${sorted_tags[${index}]}"
+            done
+          done
+
+          # 已淘汰 major：开关开启时删除其日期快照；滚动 pg<major> 标签仍按上方规则保留。
+          if [[ "${DELETE_RETIRED_MAJORS}" == "true" ]]; then
+            for tag in "${retired_snapshots[@]}"; do delete_tag "${tag}"; done
+          else
+            echo "DELETE_RETIRED_MAJORS=false：保留所有已淘汰 major 的日期快照。"
+          fi
