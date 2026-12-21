@@ -1,4 +1,4 @@
-name: PostgreSQL NAS Image
+name: PostgreSQL Image
 
 on:
   # 只有镜像构成、初始化 SQL、预加载配置或本工作流变更才强制重建。
@@ -32,7 +32,7 @@ on:
 
 # 防止同一仓库的两个运行同时检查并竞争同一个日期快照标签。
 concurrency:
-  group: postgres-nas-docker-publish
+  group: postgresql-docker-publish
   cancel-in-progress: false
 
 env:
@@ -362,7 +362,7 @@ jobs:
 
           # Job Summary：插件清单、所有官方 GA tag、活跃矩阵和逐版本动作。
           {
-            echo "## PostgreSQL NAS 镜像构建计划"
+            echo "## PostgreSQL 镜像构建计划"
             echo
             echo "- **IMAGE_NAME：** \`${IMAGE_NAME}\`"
             echo "- **插件清单（从 Dockerfile 解析）：** \`${PLUGINS[*]}\`"
@@ -547,7 +547,7 @@ jobs:
           SNAPSHOT_DATE: ${{ needs.plan.outputs.snapshot_date }}
         with:
           script: |
-            const title = "[PostgreSQL NAS] 自定义镜像构建失败";
+            const title = "[PostgreSQL] 自定义镜像构建失败";
             const body = [
               `PostgreSQL **${process.env.PG_MAJOR}** 的自定义镜像构建或推送失败。`,
               "",
