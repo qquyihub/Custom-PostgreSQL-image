@@ -107,7 +107,7 @@ jobs:
             dpkg-query -W -f="\${binary:Package}\t\${Version}\n" 2>/dev/null | sort || true
             echo "--- Extension files ---"
             find /extensions /usr/share/postgresql /usr/lib/postgresql \
-              \( -name "vector.control" -o -name "vector.so" -o -name "postgis.control" -o -name "postgis-*.so" \) \
+              \( -name "vector.control" -o -name "vector.so" \) \
               -print 2>/dev/null || true
           ' | tee audit-results/packages-and-extensions.txt
 
@@ -176,7 +176,7 @@ jobs:
           docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
             -c "SELECT version();" > audit-results/runtime-version.txt
           docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
-            -c "SELECT name, default_version, installed_version FROM pg_available_extensions WHERE name IN ('vector','postgis') ORDER BY name;" \
+            -c "SELECT name, default_version, installed_version FROM pg_available_extensions WHERE name = 'vector' ORDER BY name;" \
             | tee audit-results/available-extensions.txt
 
           docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
