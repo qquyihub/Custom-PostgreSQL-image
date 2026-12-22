@@ -26,6 +26,96 @@
 
 本镜像只安装 `pgvector`，不在镜像构建或数据库首次启动时自动执行 `CREATE EXTENSION`。是否启用由具体应用及其数据库决定。
 
+### 启用 pgvector
+
+`pgvector` 的扩展文件已经包含在镜像中，但需要在**每个需要向量检索的数据库内单独启用**。扩展不是在整个 PostgreSQL 实例中一次性启用的。
+
+#### 方式一：通过 1Panel 容器终端启用
+
+1. 在 1Panel 中找到对应应用使用的 PostgreSQL 容器，进入容器终端。
+2. 使用该应用数据库的用户名和数据库名连接 PostgreSQL：
+
+   ```bash
+   psql -U <数据库用户名> -d <数据库名称>
+   ```
+
+   如果 PostgreSQL 不在当前容器内，或使用了非默认连接地址和端口，请按实际情况补充 `-h <数据库地址>` 和 `-p <端口>`。
+
+3. 在 `psql` 提示符中执行：
+
+   ```sql
+   CREATE EXTENSION IF NOT EXISTS vector;
+   ```
+
+4. 确认扩展已启用：
+
+   ```sql
+   \\dx vector
+   ```
+
+   也可以使用 SQL 查询确认：
+
+   ```sql
+   SELECT extname, extversion
+   FROM pg_extension
+   WHERE extname = 'vector';
+   ```
+
+#### 方式二：通过应用的数据库连接工具启用
+
+使用应用对应的数据库连接工具（例如数据库管理客户端或应用提供的 SQL 控制台），连接到**应用实际使用的数据库**，执行：
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+执行后可运行以下 SQL 验证：
+
+```sql
+SELECT extname, extversion
+FROM pg_extension
+WHERE extname = 'vector';
+```
+
+#### 简单功能测试（可选）
+
+启用成功后，可以创建一个测试表并执行一次向量相似度查询：
+
+```sql
+CREATE TABLE IF NOT EXISTS vector_test (
+    id bigserial PRIMARY KEY,
+    embedding vector(3)
+);
+
+INSERT INTO vector_test (embedding)
+VALUES
+    ('[1,2,3]'),
+    ('[2,3,4]'),
+    ('[3,4,5]');
+
+SELECT
+    id,
+    embedding,
+    embedding <-> '[1,2,3]' AS distance
+FROM vector_test
+ORDER BY embedding <-> '[1,2,3]'
+LIMIT 5;
+```
+
+测试完成后，如不再需要测试数据，可删除测试表：
+
+```sql
+DROP TABLE IF EXISTS vector_test;
+```
+
+**注意事项：**
+
+- `CREATE EXTENSION` 必须在应用实际使用的数据库中执行；在一个数据库中启用，不会自动作用于同一 PostgreSQL 实例的其他数据库。
+- 如果一个 PostgreSQL 实例中有多个应用数据库，哪个数据库需要 pgvector，就在哪个数据库中分别执行启用命令。
+- 使用具有相应权限的数据库账号执行；如果遇到权限不足，请使用数据库管理员账号操作。
+- 如果应用安装或迁移流程已经自动创建了 `vector` 扩展，不需要重复操作；`IF NOT EXISTS` 也可避免重复创建时报错。
+- 更新镜像不会自动在已有数据库中创建扩展。扩展启用状态保存在对应数据库中。
+
 ## GitHub Actions 配置
 
 工作流使用 GitHub Actions 自动检查 PostgreSQL 官方版本和 pglayers 插件层的 digest，在检测到需要更新时构建镜像并推送到 Docker Hub。
