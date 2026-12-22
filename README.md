@@ -262,14 +262,16 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https
 
 #### 2. 在 Dockerfile 中声明扩展层
 
-例如，新增一个名为 `<extension>` 的扩展，先声明专用构建参数，再声明 stage。将 `<EXTENSION>_IMAGE` 替换为大写扩展名对应的参数，例如 pgvector 使用 `PGVECTOR_IMAGE`：
+例如，新增一个名为 `<extension>` 的扩展，先在 Dockerfile **第一个 FROM 之前的全局 ARG 区域**声明专用构建参数，再增加 stage。将 `<EXTENSION>_IMAGE` 替换为大写扩展名对应的参数，例如 pgvector 使用 `PGVECTOR_IMAGE`：
 
 ```dockerfile
 ARG <EXTENSION>_IMAGE
+
+# 在现有 stage 声明区域加入：
 FROM ${<EXTENSION>_IMAGE} AS pglayer_<extension>
 ```
 
-stage alias 必须使用 `pglayer_<extension>` 格式，扩展名应与 pglayers 镜像名称中的名称一致。构建计划会从该 stage alias 解析扩展名并计算 digest。
+注意：所有用于 FROM 的镜像参数都必须在第一个 FROM 之前声明，不能只在后续 stage 内声明 ARG。stage alias 必须使用 `pglayer_<extension>` 格式，扩展名应与 pglayers 镜像名称中的名称一致。构建计划会从该 stage alias 解析扩展名并计算 digest。
 
 #### 3. 将扩展文件复制到临时目录
 
