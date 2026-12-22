@@ -199,7 +199,7 @@ jobs:
               echo "::error::Dockerfile 缺少全局 ARG ${image_arg}。"
               exit 1
             }
-            grep -Fq "FROM \${${image_arg}} AS pglayer_${plugin}" Dockerfile || {
+            grep -Fq "FROM ${${image_arg}} AS pglayer_${plugin}" Dockerfile || {
               echo "::error::Dockerfile 缺少使用 ${image_arg} 的 pglayer_${plugin} FROM stage。"
               exit 1
             }
@@ -303,20 +303,20 @@ jobs:
 
           # custom_tags 是标签后缀；每个本次选中的 PostgreSQL 大版本都会生成 pg<major>-<suffix>。
           # 例如 force_majors=17、custom_tags=548，额外标签为 pg17-548。
-          custom_tags="\${CUSTOM_TAGS//[[:space:]]/}"
-          if [[ "\${EVENT_NAME}" == "workflow_dispatch" && -n "\${custom_tags}" ]]; then
-            if [[ ! "\${custom_tags}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
-              echo "::error::custom_tags 格式无效：\${custom_tags}；只允许字母、数字、下划线、点和连字符，且不能包含逗号或冒号。"
+          custom_tags="${CUSTOM_TAGS//[[:space:]]/}"
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${custom_tags}" ]]; then
+            if [[ ! "${custom_tags}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+              echo "::error::custom_tags 格式无效：${custom_tags}；只允许字母、数字、下划线、点和连字符，且不能包含逗号或冒号。"
               exit 1
             fi
-            for custom_major in "\${CANDIDATE_MAJORS[@]}"; do
-              custom_tag="pg\${custom_major}-\${custom_tags}"
-              if [[ "\${#custom_tag}" -gt 128 ]]; then
-                echo "::error::生成的 Docker 标签超过 128 个字符：\${custom_tag}"
+            for custom_major in "${CANDIDATE_MAJORS[@]}"; do
+              custom_tag="pg${custom_major}-${custom_tags}"
+              if [[ "${#custom_tag}" -gt 128 ]]; then
+                echo "::error::生成的 Docker 标签超过 128 个字符：${custom_tag}"
                 exit 1
               fi
             done
-          elif [[ "\${EVENT_NAME}" != "workflow_dispatch" && -n "\${custom_tags}" ]]; then
+          elif [[ "${EVENT_NAME}" != "workflow_dispatch" && -n "${custom_tags}" ]]; then
             echo "::error::custom_tags 仅支持 workflow_dispatch。"
             exit 1
           fi
@@ -737,10 +737,10 @@ jobs:
           PG_MAJOR: ${{ matrix.pg_major }}
         run: |
           set -Eeuo pipefail
-          custom_tags="\${CUSTOM_TAGS//[[:space:]]/}"
+          custom_tags="${CUSTOM_TAGS//[[:space:]]/}"
           resolved_tag=""
-          if [[ -n "\${custom_tags}" ]]; then
-            resolved_tag="pg\${PG_MAJOR}-\${custom_tags}"
+          if [[ -n "${custom_tags}" ]]; then
+            resolved_tag="pg${PG_MAJOR}-${custom_tags}"
           fi
           echo "tag=${resolved_tag}" >> "${GITHUB_OUTPUT}"
 
