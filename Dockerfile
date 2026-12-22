@@ -12,7 +12,7 @@ FROM ghcr.io/pglayers/pgx-pgvector:${PG_MAJOR} AS pglayer_pgvector
 FROM postgres_base AS final
 ARG PG_MAJOR
 
-# 每个 pglayers 层先复制到独立临时目录，PG18+ 后续可归位到隔离命名空间。
+# 将 pglayers 扩展层复制到独立临时目录，再按 PostgreSQL 版本布局安装。
 COPY --from=pglayer_pgvector / /tmp/pglayers/pgvector/
 
 RUN set -eux; \
