@@ -126,6 +126,10 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -Eeuo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "::error::安全策略要求只能从 main 分支手动运行镜像发布工作流。"
+            exit 1
+          fi
           if [[ "${EVENT_NAME}" != "pull_request" ]]; then
             [[ -n "${DOCKERHUB_USERNAME}" ]] || { echo "::error::请在 Repository secrets 中配置 DOCKERHUB_USERNAME。"; exit 1; }
             [[ -n "${DOCKERHUB_TOKEN}" ]] || { echo "::error::请在 Repository secrets 中配置 DOCKERHUB_TOKEN。"; exit 1; }
