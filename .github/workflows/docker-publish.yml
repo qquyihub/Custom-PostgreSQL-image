@@ -33,7 +33,7 @@ on:
         default: ""
         type: string
       custom_tags:
-        description: "可选的 Docker Hub 额外标签映射，格式 major:tag，逗号分隔，例如 19:pg19-staging,17:pg17-test；留空不添加"
+        description: "可选的自定义标签后缀，自动与所选 PostgreSQL 大版本组合，例如 548 生成 pg17-548；留空不添加"
         required: false
         default: ""
         type: string
@@ -301,44 +301,22 @@ jobs:
           done
           mapfile -t CLEANUP_MAJORS < <(printf '%s\n' "${CLEANUP_MAJORS[@]}" | sort -rn -u)
 
-          # 自定义标签格式 major:tag，可为本次选中的多个版本分别指定额外 Docker Hub 标签。
-          # 自定义标签不覆盖标准 pg<major> 和 pg<major>-YYYYMMDD，也不允许 latest/裸数字。
-          custom_tags="${CUSTOM_TAGS//[[:space:]]/}"
-          declare -A custom_tag_by_major=()
-          declare -A custom_tag_lookup=()
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${custom_tags}" ]]; then
-            IFS=',' read -r -a custom_items <<< "${custom_tags}"
-            for custom_item in "${custom_items[@]}"; do
-              if [[ "${custom_item}" != *:* ]]; then
-                echo "::error::custom_tags 格式错误：${custom_item}；应为 major:tag。"
+          # custom_tags 是标签后缀；每个本次选中的 PostgreSQL 大版本都会生成 pg<major>-<suffix>。
+          # 例如 force_majors=17、custom_tags=548，额外标签为 pg17-548。
+          custom_tags="\${CUSTOM_TAGS//[[:space:]]/}"
+          if [[ "\${EVENT_NAME}" == "workflow_dispatch" && -n "\${custom_tags}" ]]; then
+            if [[ ! "\${custom_tags}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+              echo "::error::custom_tags 格式无效：\${custom_tags}；只允许字母、数字、下划线、点和连字符，且不能包含逗号或冒号。"
+              exit 1
+            fi
+            for custom_major in "\${CANDIDATE_MAJORS[@]}"; do
+              custom_tag="pg\${custom_major}-\${custom_tags}"
+              if [[ "\${#custom_tag}" -gt 128 ]]; then
+                echo "::error::生成的 Docker 标签超过 128 个字符：\${custom_tag}"
                 exit 1
               fi
-              custom_major="${custom_item%%:*}"
-              custom_tag="${custom_item#*:}"
-              if [[ ! "${custom_major}" =~ ^[0-9]+$ || -z "${candidate_lookup[${custom_major}]+x}" ]]; then
-                echo "::error::自定义标签指定的 major ${custom_major} 不在本次构建选择中。"
-                exit 1
-              fi
-              if [[ ! "${custom_tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
-                echo "::error::Docker 标签格式无效：${custom_tag}"
-                exit 1
-              fi
-              if [[ "${custom_tag}" == "latest" || "${custom_tag}" =~ ^[0-9]+$ || "${custom_tag}" =~ ^pg[0-9]+$ || "${custom_tag}" =~ ^pg[0-9]+-[0-9]{8}$ ]]; then
-                echo "::error::自定义标签不能使用 latest、裸数字、标准滚动标签或日期快照标签：${custom_tag}"
-                exit 1
-              fi
-              if [[ -n "${custom_tag_by_major[${custom_major}]+x}" ]]; then
-                echo "::error::同一个 major 只能指定一个自定义标签：${custom_major}"
-                exit 1
-              fi
-              if [[ -n "${custom_tag_lookup[${custom_tag}]+x}" ]]; then
-                echo "::error::自定义 Docker Hub 标签重复：${custom_tag}"
-                exit 1
-              fi
-              custom_tag_by_major["${custom_major}"]="${custom_tag}"
-              custom_tag_lookup["${custom_tag}"]=1
             done
-          elif [[ "${EVENT_NAME}" != "workflow_dispatch" && -n "${custom_tags}" ]]; then
+          elif [[ "\${EVENT_NAME}" != "workflow_dispatch" && -n "\${custom_tags}" ]]; then
             echo "::error::custom_tags 仅支持 workflow_dispatch。"
             exit 1
           fi
@@ -749,7 +727,7 @@ jobs:
               ;;
           esac
 
-      # 将 workflow_dispatch 的 major:tag 映射解析为当前矩阵版本的额外标签。
+      # 将 custom_tags 后缀与当前 PostgreSQL 大版本组合为 pg<major>-<suffix>。
       - name: 解析可选的自定义 Docker Hub 标签
         if: ${{ github.event_name != 'pull_request' }}
         id: custom-tag
@@ -759,22 +737,14 @@ jobs:
           PG_MAJOR: ${{ matrix.pg_major }}
         run: |
           set -Eeuo pipefail
-          custom_tags="${CUSTOM_TAGS//[[:space:]]/}"
+          custom_tags="\${CUSTOM_TAGS//[[:space:]]/}"
           resolved_tag=""
-          if [[ -n "${custom_tags}" ]]; then
-            IFS=',' read -r -a mappings <<< "${custom_tags}"
-            for mapping in "${mappings[@]}"; do
-              mapping_major="${mapping%%:*}"
-              mapping_tag="${mapping#*:}"
-              if [[ "${mapping_major}" == "${PG_MAJOR}" ]]; then
-                resolved_tag="${mapping_tag}"
-                break
-              fi
-            done
+          if [[ -n "\${custom_tags}" ]]; then
+            resolved_tag="pg\${PG_MAJOR}-\${custom_tags}"
           fi
           echo "tag=${resolved_tag}" >> "${GITHUB_OUTPUT}"
 
-      # 双标签：滚动 pg<major> 每次覆盖；日期快照只在不存在时创建；自定义别名按需附加。
+      # 发布滚动标签、不可变日期快照，以及按需生成的 pg<major>-<custom_tags> 标签。
       - name: 生成镜像标签与 OCI 元数据
         if: ${{ github.event_name != 'pull_request' }}
         id: meta
