@@ -95,7 +95,7 @@ cp .env.example .env
 | Secret | 是否必填 | 填写内容 |
 |---|---|---|
 | `DOCKERHUB_USERNAME` | 是 | Docker Hub 登录用户名，同时作为镜像命名空间 |
-| `DOCKERHUB_TOKEN` | 是 | 在 Docker Hub 创建的访问令牌；建议使用具备所需读写权限的访问令牌 |
+| `DOCKERHUB_TOKEN` | 是 | 在 Docker Hub 创建的访问令牌；需具备读取、写入和删除标签所需的权限 |
 
 工作流会使用这两个 Secret 完成登录、查询标签和清理过期快照。不要将凭据写入 README、工作流文件、`.env.example` 或 Git 提交记录。
 
