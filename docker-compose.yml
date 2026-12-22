@@ -13,7 +13,7 @@ services:
       POSTGRES_DB: postgres
       TZ: ${TZ:-Asia/Shanghai}
     ports:
-      # 默认只监听 NAS 本机；需要局域网其他设备连接时，在 .env 改为 NAS 局域网 IP。
+      # 默认只监听本机；需要局域网其他设备连接时，在 .env 中填写服务器局域网 IP。
       - "${POSTGRES_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
       # PG18+ 官方镜像的卷挂载点已改为 /var/lib/postgresql。
