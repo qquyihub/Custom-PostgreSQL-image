@@ -17,6 +17,7 @@
 | `Dockerfile` | 声明 digest 固定的 PostgreSQL 基础镜像、pglayers 扩展层及扩展文件布局 |
 | `.github/workflows/docker-publish.yml` | 自动发现版本、检查上游 digest、构建并发布镜像 |
 | `.github/workflows/image-audit.yml` | 检查已发布镜像的 digest、软件包、漏洞、SBOM 和运行兼容性 |
+| `.github/dependabot.yml` | 每周检查 GitHub Actions 的 SHA 固定依赖更新 |
 | `.dockerignore` | 控制 Docker 构建上下文 |
 
 ## 已集成扩展
