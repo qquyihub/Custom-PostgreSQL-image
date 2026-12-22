@@ -1,13 +1,12 @@
-# syntax=docker/dockerfile:1.7
-
-# PostgreSQL 大版本由 GitHub Actions 动态传入，不在这里写死。
-ARG PG_MAJOR
-FROM postgres:${PG_MAJOR} AS postgres_base
+# 所有外部基础层必须由构建工作流传入带 digest 的完整镜像引用。
+ARG PG_BASE_IMAGE
+ARG PGVECTOR_IMAGE
+FROM ${PG_BASE_IMAGE} AS postgres_base
 
 # Dockerfile 不支持在 COPY --from 的镜像引用参数中展开 ARG。
 # 因此先用动态 FROM 声明外部层，再由 COPY 按固定 stage alias 复制。
-# 新增插件时，在这里增加一个 FROM，在下方增加对应的一条 COPY。
-FROM ghcr.io/pglayers/pgx-pgvector:${PG_MAJOR} AS pglayer_pgvector
+# 新增插件时，先在第一个 FROM 前声明对应的 *_IMAGE ARG，再增加 FROM stage 和下方对应的 COPY。
+FROM ${PGVECTOR_IMAGE} AS pglayer_pgvector
 
 FROM postgres_base AS final
 ARG PG_MAJOR
