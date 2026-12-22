@@ -199,6 +199,7 @@ jobs:
             echo "## PostgreSQL 镜像实物检查"
             echo
             echo "- **镜像标签：** `${IMAGE_TAG}`"
+            echo "- **不可变镜像引用：** `${IMAGE_DIGEST_REF:-未解析}`"
             echo "- **预期 PostgreSQL 大版本：** `${EXPECTED_MAJOR}`"
             echo "- **检查时间：** `$(date -u '+%Y-%m-%d %H:%M:%S UTC')`"
             echo
@@ -206,7 +207,7 @@ jobs:
             echo
             echo "详细输出保存在本次工作流的 `postgres-image-audit` artifact 中。"
             echo
-            echo "> 漏洞扫描以报告为主，不因发现漏洞自动阻断工作流；镜像版本不匹配、容器无法启动或 pgvector 功能测试失败会使检查失败。"
+            echo "> 有修复版本的 OS / 应用库 HIGH、CRITICAL 漏洞会使门禁失败；官方镜像中的 gosu Go 标准库发现保留在报告中供人工审查。镜像版本不匹配、签名验证失败、容器无法启动或 pgvector 功能测试失败也会使检查失败。"
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: 上传检查报告、软件包清单与 SBOM
