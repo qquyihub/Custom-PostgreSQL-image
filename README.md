@@ -1,167 +1,146 @@
 # PostgreSQL 自定义镜像
 
-本仓库用于构建和发布集成指定 PostgreSQL 扩展的 Docker 镜像，并提供可配置的 Docker Compose 运行模板。
+本仓库使用 [pglayers](https://github.com/pglayers) 提供的 PostgreSQL 扩展层，基于 PostgreSQL 官方镜像构建集成扩展的自定义镜像，并通过 GitHub Actions 自动发布到 Docker Hub。
 
-## 项目内容
+本仓库只负责**镜像构建、版本检测和镜像发布**。不负责数据库实例部署、容器编排、运行环境变量或数据迁移。
 
-- 基于 PostgreSQL 官方镜像构建。
-- 集成 pgvector、pg_cron、pg_stat_monitor。
-- 启用 PostgreSQL contrib 扩展：pgcrypto、pg_stat_statements、pg_trgm、unaccent、citext。
-- 通过 `preload.txt` 管理 PostgreSQL 启动时需要加载的动态库。
-- 通过 GitHub Actions 检查 PostgreSQL 官方镜像和插件层 digest，按需构建并发布镜像。
-- 通过 Docker Compose 配置数据库、网络、资源限制和持久化数据卷。
+## 构建内容
+
+- PostgreSQL 官方镜像作为基础镜像。
+- 使用 pglayers 扩展层集成：
+  - `pgvector`
+  - `pg_cron`
+  - `pg_stat_monitor`
+- 启用 PostgreSQL contrib 扩展：
+  - `pgcrypto`
+  - `pg_stat_statements`
+  - `pg_trgm`
+  - `unaccent`
+  - `citext`
+- 通过 `preload.txt` 管理 PostgreSQL 启动时需要预加载的动态库。
+- 通过 `init/` 中的 SQL 文件在 PostgreSQL 官方入口脚本初始化空数据目录时创建扩展。
+
+## 仓库结构
+
+| 文件或目录 | 用途 |
+|---|---|
+| `Dockerfile` | 声明 PostgreSQL 基础镜像、pglayers 扩展层及扩展文件布局 |
+| `preload.txt` | `shared_preload_libraries` 的唯一维护入口 |
+| `init/` | 首次初始化数据库时执行的扩展创建 SQL |
+| `.github/workflows/docker-publish.yml` | 自动发现版本、检查上游 digest、构建并发布镜像 |
+| `.dockerignore` | 控制 Docker 构建上下文 |
 
 ## 已集成扩展
 
-### 第三方扩展
-
-| 扩展 | 用途 | 配置方式 |
+| 扩展 | 用途 | 启用方式 |
 |---|---|---|
-| pgvector | 向量数据类型与向量相似度检索 | 在需要使用的数据库中执行 `CREATE EXTENSION vector;` |
-| pg_cron | 在数据库内部执行定时任务 | 通过 `shared_preload_libraries` 预加载；目标数据库由 `POSTGRES_DB` 决定 |
-| pg_stat_monitor | SQL 性能统计与监控 | 通过 `shared_preload_libraries` 预加载 |
+| pgvector | 向量数据类型与向量相似度检索 | 在目标数据库执行 `CREATE EXTENSION vector;` |
+| pg_cron | 在数据库内部执行定时任务 | 通过 `preload.txt` 预加载；目标数据库由 PostgreSQL 的 `cron.database_name` 参数决定 |
+| pg_stat_monitor | SQL 性能统计与监控 | 通过 `preload.txt` 预加载 |
+| pgcrypto | 加密、哈希及随机数据函数 | 由 `init/01-contrib.sql` 创建 |
+| pg_stat_statements | SQL 语句执行统计 | 由 `init/01-contrib.sql` 创建，并通过 `preload.txt` 预加载 |
+| pg_trgm | 三元组相似度与模糊检索 | 由 `init/01-contrib.sql` 创建 |
+| unaccent | 去除重音符号 | 由 `init/01-contrib.sql` 创建 |
+| citext | 不区分大小写的字符类型 | 由 `init/01-contrib.sql` 创建 |
 
-### PostgreSQL contrib 扩展
+### 预加载配置
 
-| 扩展 | 用途 |
-|---|---|
-| pgcrypto | 加密、哈希及随机数据函数 |
-| pg_stat_statements | SQL 语句执行统计 |
-| pg_trgm | 三元组相似度与模糊检索 |
-| unaccent | 去除重音符号 |
-| citext | 不区分大小写的字符类型 |
-
-contrib 扩展由 `init/01-contrib.sql` 初始化；第三方扩展由 `init/01-extensions.sql` 初始化。初始化脚本只会在数据目录为空、首次初始化时执行。已有数据卷不会因为更新镜像而自动重新执行这些脚本。
-
-## 预加载配置
-
-`preload.txt` 是 `shared_preload_libraries` 的唯一维护入口，当前内容为：
+`preload.txt` 当前内容：
 
 ```text
 pg_cron,pg_stat_statements,pg_stat_monitor
 ```
 
-只有明确要求启动预加载的扩展才应加入该文件。扩展镜像名、SQL 扩展名和预加载库名可能不同，修改前应核对扩展文档。
+只有明确要求在 PostgreSQL 启动阶段预加载的扩展库才应加入该文件。pglayers 镜像名、SQL 扩展名和动态库名可能不同，调整时应分别核对对应扩展的文档。
 
-## 配置变量
+### 初始化 SQL
 
-复制模板并编辑：
+- `init/01-contrib.sql`：创建所需的 PostgreSQL contrib 扩展。
+- `init/01-extensions.sql`：创建第三方扩展。
+- 这些脚本由 PostgreSQL 官方入口脚本执行，只在数据目录首次初始化时运行；已有数据库不会因更新镜像而自动重新执行。
 
-```bash
-cp .env.example .env
-```
+## GitHub Actions 配置
 
-### Docker Compose 环境变量
+工作流使用 GitHub Actions 自动检查 PostgreSQL 官方版本和 pglayers 插件层的 digest，在检测到需要更新时构建镜像并推送到 Docker Hub。
 
-| 变量 | 模板值 | 未配置时默认值 | 作用 |
-|---|---|---|---|
-| `DOCKERHUB_USERNAME` | 空，需填写 | 无，必填 | Docker Hub 命名空间；填写与 Repository secrets 中相同的值 |
-| `IMAGE_NAME` | 空，需填写 | 无，必填 | Docker Hub 镜像仓库名称；填写与 Repository variables 中相同的值 |
-| `PG_MAJOR` | `19` | 仅用于记录和运维核对 | 当前运行的 PostgreSQL 大版本，不会改变已发布镜像内容 |
-| `IMAGE_TAG` | `pg19` | `pg19` | 要拉取的镜像标签；可使用滚动标签、日期快照或手动发布的自定义标签 |
-| `CONTAINER_NAME` | `postgres` | `postgres` | Compose 创建的容器名称 |
-| `DOCKER_PLATFORM` | `linux/amd64` | `linux/amd64` | Compose 拉取和运行镜像时使用的平台 |
-| `TZ` | `Asia/Shanghai` | `UTC` | 容器时区 |
-| `SHM_SIZE` | `256mb` | `256mb` | 容器共享内存大小 |
-| `STOP_GRACE_PERIOD` | `1m` | `1m` | 容器停止时等待 PostgreSQL 正常退出的时间 |
-| `POSTGRES_USER` | `postgres` | `postgres` | 首次初始化时创建的 PostgreSQL 超级用户 |
-| `POSTGRES_PASSWORD` | 空，需填写 | 无，必填 | 首次初始化数据库用户密码；不要提交到 Git |
-| `POSTGRES_DB` | `postgres` | `postgres` | 首次初始化创建的默认数据库，同时作为 pg_cron 的目标数据库 |
-| `POSTGRES_BIND_ADDRESS` | `127.0.0.1` | `127.0.0.1` | 宿主机端口绑定地址；默认仅本机可访问 |
-| `POSTGRES_PORT` | `5432` | `5432` | 宿主机映射端口，容器内 PostgreSQL 端口固定为 5432 |
-| `PGDATA_MOUNT` | `/var/lib/postgresql` | `/var/lib/postgresql` | 数据卷在容器内的挂载路径；PG18+ 使用此路径，PG17 及以前使用 `/var/lib/postgresql/data` |
-| `POSTGRES_VOLUME_NAME` | `postgres_data_pg19` | `postgres_data` | Docker named volume 的实际名称；同一大版本更新时应保持不变 |
+### 1. Repository secrets
 
-`POSTGRES_DB` 会同时传给容器环境变量，并通过 PostgreSQL 启动参数设置 `cron.database_name`。修改默认数据库时，不需要再单独维护 pg_cron 数据库名。
+进入仓库的 **Settings → Secrets and variables → Actions → Secrets**，添加以下 Repository secrets：
 
-### GitHub Actions Repository variables
-
-进入仓库的 `Settings → Secrets and variables → Actions → Variables`，在 **Repository variables** 中添加以下变量。
-
-| Name | 是否必填 | 未填写时使用的值 | 作用及填写内容 |
-|---|---|---|---|
-| `IMAGE_NAME` | 是 | 无 | Docker Hub 中的镜像仓库名称。填写仓库名称本身，不要填写 Docker Hub 用户名/组织名、前面的斜杠或末尾的标签。它必须与部署端本地 `.env` 中的 `IMAGE_NAME` 完全一致。 |
-| `KEEP_MAJORS` | 否 | `3` | 自动跟踪的 PostgreSQL 官方 GA 大版本数量。填写正整数，例如 `3` 表示自动选择官方当前最新的 3 个大版本；手动运行工作流时，也可以通过 `force_majors` 指定版本。 |
-| `KEEP_SNAPSHOTS` | 否 | `5` | 每个受管理的大版本保留多少个最新日期快照标签。填写正整数，例如 `5` 表示每个大版本最多保留最近 5 个日期快照；不影响滚动标签。 |
-| `CHECK_BASE_IMAGE` | 否 | `true` | 是否把 PostgreSQL 官方基础镜像的 digest 变化纳入检查。填写 `true` 或 `false`；`true` 表示基础镜像更新也可触发构建，`false` 表示只检查插件层变化。 |
-| `DELETE_RETIRED_MAJORS` | 否 | `true` | 是否清理已退出自动跟踪范围的大版本日期快照。填写 `true` 或 `false`；`true` 表示清理这些旧快照，`false` 表示保留。无论此项如何设置，已有的 `pg<版本号>` 滚动标签都不会被删除。 |
-| `SNAPSHOT_TIMEZONE` | 否 | `Asia/Shanghai` | 日期快照标签使用的时区，填写有效的 IANA 时区名称，例如 `Asia/Shanghai`、`Asia/Tokyo` 或 `UTC`。它决定日期标签中的年月日以及工作流摘要显示的日期。 |
-| `BUILD_PLATFORMS` | 否 | `linux/amd64` | Docker Buildx 构建并发布的目标平台。填写 Buildx 支持的平台标识；单个平台如 `linux/amd64`，多个平台用英文逗号分隔，如 `linux/amd64,linux/arm64`。目标平台需要与基础镜像及所有扩展层的可用架构兼容。 |
-
-以上变量除 `IMAGE_NAME` 外均可不创建，工作流会使用默认值。若要覆盖默认值，请在 Repository variables 中创建同名变量，并按表格要求填写；布尔值使用小写 `true` 或 `false`，数量使用正整数。
-
-**填写时需要注意：**
-
-- `IMAGE_NAME` 是必填项。工作流会将它与 Repository secrets 中的 Docker Hub 命名空间组合成完整镜像地址。
-- `KEEP_MAJORS` 和 `KEEP_SNAPSHOTS` 只接受正整数，不要填写单位或文字。
-- `CHECK_BASE_IMAGE` 和 `DELETE_RETIRED_MAJORS` 只填写 `true` 或 `false`。
-- `BUILD_PLATFORMS` 的多个平台之间使用英文逗号，不要使用空格或分号。
-- 修改 Repository variables 后，后续新启动的工作流会读取新值；已经运行中的工作流不会自动切换配置。
-
-### GitHub Actions Repository secrets
-
-进入仓库的 `Settings → Secrets and variables → Actions → Secrets`，在 **Repository secrets** 中添加以下凭据：
-
-| Secret | 是否必填 | 填写内容 |
+| Secret | 必填 | 内容 |
 |---|---|---|
-| `DOCKERHUB_USERNAME` | 是 | Docker Hub 登录用户名，同时作为镜像命名空间 |
-| `DOCKERHUB_TOKEN` | 是 | 在 Docker Hub 创建的访问令牌；需具备读取、写入和删除标签所需的权限 |
+| `DOCKERHUB_USERNAME` | 是 | Docker Hub 用户名或组织命名空间 |
+| `DOCKERHUB_TOKEN` | 是 | Docker Hub 访问令牌；需要满足镜像读取、推送以及工作流清理标签所需的权限 |
 
-工作流会使用这两个 Secret 完成登录、查询标签和清理过期快照。不要将凭据写入 README、工作流文件、`.env.example` 或 Git 提交记录。
+以上凭据仅用于 GitHub Actions 登录和访问 Docker Hub，不要写入仓库文件或提交记录。
 
-**配置对应关系：**
+### 2. Repository variables
 
-- `DOCKERHUB_USERNAME`：在 Repository secrets 中设置；部署机器的本地 `.env` 也需要填写同一命名空间。
-- `DOCKERHUB_TOKEN`：只放在 Repository secrets 中，不需要写入部署机器的 `.env`。
-- `IMAGE_NAME`：在 Repository variables 中设置；部署机器的本地 `.env` 需要填写同一个镜像仓库名称。
-- GitHub Actions 的 Repository secrets 和 Repository variables 不会自动传递到部署机器，部署时仍需在本地 `.env` 中配置对应值。
+进入 **Settings → Secrets and variables → Actions → Variables**，按需添加以下 Repository variables：
 
-### 手动工作流输入
+| Variable | 必填 | 默认值 | 作用与填写方式 |
+|---|---|---|---|
+| `IMAGE_NAME` | 是 | 无 | Docker Hub 镜像仓库名称，只填写仓库名本身，不包含用户名/组织名、斜杠或标签。例如仓库地址为 `example/postgres-custom` 时填写 `postgres-custom`。 |
+| `KEEP_MAJORS` | 否 | `3` | 自动跟踪的 PostgreSQL 官方 GA 大版本数量，填写正整数；`3` 表示自动选择最新的三个纯数字版本标签。 |
+| `KEEP_SNAPSHOTS` | 否 | `5` | 每个受管理大版本保留的最新日期快照数量，填写正整数；不影响滚动标签。 |
+| `CHECK_BASE_IMAGE` | 否 | `true` | 是否将 PostgreSQL 官方基础镜像 digest 变化纳入构建检查，填写 `true` 或 `false`。 |
+| `DELETE_RETIRED_MAJORS` | 否 | `true` | 是否清理已退出自动跟踪范围的大版本日期快照，填写 `true` 或 `false`；不会删除已有的 `pg<版本号>` 滚动标签。 |
+| `SNAPSHOT_TIMEZONE` | 否 | `Asia/Shanghai` | 日期快照标签使用的 IANA 时区，例如 `Asia/Shanghai`、`Asia/Tokyo` 或 `UTC`。 |
+| `BUILD_PLATFORMS` | 否 | `linux/amd64` | Docker Buildx 构建平台。单个平台示例：`linux/amd64`；多平台使用英文逗号分隔，例如 `linux/amd64,linux/arm64`。需确保基础镜像和所有扩展层均支持目标架构。 |
 
-在 GitHub Actions 中手动运行工作流时可设置：
+除 `IMAGE_NAME` 外，其余变量均可省略，工作流会采用表中默认值。布尔值使用小写 `true` 或 `false`，数量使用正整数。修改变量后，新启动的工作流会读取新值。
+
+### 3. 手动运行参数
+
+在 GitHub Actions 页面选择 **PostgreSQL Image** 工作流并点击 **Run workflow**，可填写：
 
 | 输入 | 默认值 | 作用 |
 |---|---|---|
-| `force_majors` | 空 | 留空时强制构建最新 `KEEP_MAJORS` 个官方 GA 大版本；填写逗号分隔的数字版本时只构建指定版本 |
-| `custom_tags` | 空 | 可选的额外标签映射，格式为 `major:tag`，多个映射用逗号分隔 |
+| `force_majors` | 空 | 留空时按 `KEEP_MAJORS` 自动选择最新的官方 GA 大版本；填写逗号分隔的数字版本时，只构建指定版本，例如 `19,17`。指定版本必须是 Docker Hub 当前存在的官方纯数字 GA 标签。 |
+| `custom_tags` | 空 | 为本次构建添加额外标签，格式为 `major:tag`，多个映射用逗号分隔，例如 `19:pg19-staging,17:pg17-test`。 |
 
-示例：
+## 自动构建与发布规则
 
-```text
-force_majors = 19
-custom_tags = 19:pg19-staging
-```
-
-工作流的定时触发时间由 workflow 文件中的 cron 表达式定义，不能通过 GitHub Variables 动态替换。
-
-## 部署
-
-确保 `.env.example`、`docker-compose.yml` 位于同一目录。复制并填写 `.env` 后执行：
-
-```bash
-docker compose config
-docker compose pull
-docker compose up -d
-docker compose ps
-docker compose logs -f db
-```
-
-默认仅绑定本机地址。如需其他设备访问，应将 `POSTGRES_BIND_ADDRESS` 设置为宿主机的实际内网地址，并通过防火墙限制访问来源；不要无保护地向公网开放数据库端口。
-
-## 数据目录与大版本
-
-- PostgreSQL 18 及以上官方镜像使用 `/var/lib/postgresql`。
-- PostgreSQL 17 及以前官方镜像使用 `/var/lib/postgresql/data`。
-- 同一大版本内更新镜像时保持数据卷名称和挂载路径不变。
-- PostgreSQL 大版本迁移必须使用新的数据卷并执行经过验证的数据迁移流程；不要将旧大版本的数据目录直接挂载到新大版本。
-- 日常更新不要使用 `docker compose down -v`，该命令会删除 Compose 管理的数据卷。
+- **代码变更触发**：推送到 `main` 且变更涉及 `Dockerfile`、`.dockerignore`、`preload.txt`、`init/**` 或工作流文件时，启动构建流程。
+- **定时检查**：工作流按每周计划运行，检查 PostgreSQL 官方基础镜像和 Dockerfile 中声明的 pglayers 插件层 digest。
+- **版本选择**：默认自动选择最新的 `KEEP_MAJORS` 个纯数字 PostgreSQL 官方 GA 大版本；手动输入可以指定其他仍存在的官方数字版本。
+- **按需构建**：根据上游 digest 与成功构建后的基线判断是否需要构建；只有成功推送的版本才会更新对应基线。
+- **并发控制**：同一时间避免多个工作流竞争同一个日期快照标签。
+- **快照清理**：按 `KEEP_SNAPSHOTS` 保留活跃大版本的日期快照；可通过 `DELETE_RETIRED_MAJORS` 控制是否清理退出跟踪范围的日期快照。
 
 ## 镜像标签
 
-| 标签类型 | 示例 | 行为 |
+| 标签类型 | 示例 | 规则 |
 |---|---|---|
-| 滚动标签 | `pg19` | 同一大版本成功构建后更新 |
-| 日期快照 | `pg19-20261222` | 同一日期已存在时不覆盖；按保留策略清理旧快照 |
-| 自定义标签 | `pg19-staging` | 手动工作流输入创建的可变标签 |
+| 大版本滚动标签 | `pg19` | 对应 PostgreSQL 大版本；成功构建后更新 |
+| 日期快照标签 | `pg19-20261222` | 按 `SNAPSHOT_TIMEZONE` 生成；已存在时不覆盖 |
+| 自定义标签 | `pg19-staging` | 通过手动运行参数 `custom_tags` 添加 |
 
-镜像标签只标识镜像版本，不是数据库备份，也不包含数据卷中的业务数据。
+日期快照是镜像版本标识，不是数据库备份，也不包含数据库运行时产生的数据。
+
+## 修改与维护约定
+
+### 新增或移除 pglayers 扩展
+
+1. 在 `Dockerfile` 中新增或移除对应的 pglayers `FROM` stage。
+2. 在最终构建阶段同步新增或移除对应的 `COPY --from`。
+3. 核对扩展层是否支持目标 PostgreSQL 大版本和构建平台。
+4. 如扩展要求启动预加载，将正确的动态库名加入 `preload.txt`。
+5. 如需在首次初始化时创建扩展，同步调整 `init/` 中的 SQL。
+6. 确认 GitHub Actions 能从 Dockerfile 中解析插件清单，不要在工作流中维护第二份插件列表。
+
+### PostgreSQL 版本兼容
+
+- Dockerfile 通过构建参数 `PG_MAJOR` 选择 PostgreSQL 官方基础镜像版本。
+- PostgreSQL 18 及以上与 PostgreSQL 17 及以前的扩展文件布局不同，Dockerfile 分别处理两种布局。
+- 新增版本或扩展时，应确认官方基础镜像和全部 pglayers 层均提供对应版本及目标架构。
+
+## 使用已发布镜像
+
+镜像构建成功后会发布到 Docker Hub。可在需要使用镜像的环境中拉取对应标签，例如：
+
+```bash
+docker pull <DOCKERHUB_USERNAME>/<IMAGE_NAME>:pg19
+```
+
+将占位符替换为实际 Docker Hub 命名空间和镜像仓库名。容器启动、数据库运行参数、数据持久化及数据迁移由镜像使用方根据自己的运行环境单独管理，不属于本仓库的构建流程。
