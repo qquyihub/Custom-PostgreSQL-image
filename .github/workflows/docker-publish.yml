@@ -125,7 +125,7 @@ jobs:
           fi
 
           # 从 Dockerfile 中 pglayer_<name> stage alias 解析插件清单，避免在工作流维护第二份列表。
-          plugin_stages="$(grep -E '^[[:space:]]*FROM[[:space:]]+\\$\\{[A-Z0-9_]+_IMAGE\\}[[:space:]]+AS[[:space:]]+pglayer_[a-z0-9_+-]+' Dockerfile | sed -E 's/.*AS[[:space:]]+pglayer_([a-z0-9_+-]+).*/\\1/' | sort -u || true)"
+          plugin_stages="$(awk '$1 == "FROM" && $3 == "AS" && $4 ~ /^pglayer_/ { sub(/^pglayer_/, "", $4); print $4 }' Dockerfile | sort -u)"
           if [[ -z "${plugin_stages}" ]]; then
             echo "::error::Dockerfile 中没有找到以 pglayer_<name> 命名的扩展 stage。"
             exit 1
@@ -559,6 +559,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 设置 QEMU
+        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
 
       - name: 设置 Docker Buildx
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
