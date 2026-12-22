@@ -1,6 +1,0 @@
--- PostgreSQL 官方 contrib 扩展：在 POSTGRES_DB（本方案固定为 postgres）中初始化。
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
-CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-CREATE EXTENSION IF NOT EXISTS unaccent;
-CREATE EXTENSION IF NOT EXISTS citext;
