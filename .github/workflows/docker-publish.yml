@@ -374,7 +374,7 @@ jobs:
             echo "- **本次计划检查/构建版本：** \`${CANDIDATE_MAJORS[*]}\`"
             echo "- **本轮快照保留管理版本：** \`${CLEANUP_MAJORS[*]}\`"
             echo "- **自定义标签映射：** \`${custom_tags:-无}\`"
-            echo "- **本次统一快照日期（${process.env.SNAPSHOT_TIMEZONE}）：** \`${SNAPSHOT_DATE}\`"
+            echo "- **本次统一快照日期（${SNAPSHOT_TIMEZONE}）：** \`${SNAPSHOT_DATE}\`"
             echo "- **CHECK_BASE_IMAGE：** \`${CHECK_BASE_IMAGE}\`"
             echo
             echo "| PG major | 动作 | digest SHA-256 前 12 位 | 原因 |"
@@ -549,13 +549,14 @@ jobs:
         env:
           PG_MAJOR: ${{ matrix.pg_major }}
           SNAPSHOT_DATE: ${{ needs.plan.outputs.snapshot_date }}
+          SNAPSHOT_TIMEZONE: ${{ env.SNAPSHOT_TIMEZONE }}
         with:
           script: |
             const title = "[PostgreSQL] 自定义镜像构建失败";
             const body = [
               `PostgreSQL **${process.env.PG_MAJOR}** 的自定义镜像构建或推送失败。`,
               "",
-              `- 快照日期：\`${process.env.SNAPSHOT_DATE}\`（${SNAPSHOT_TIMEZONE}）`,
+              `- 快照日期：\`${process.env.SNAPSHOT_DATE}\`（${process.env.SNAPSHOT_TIMEZONE}）`,
               `- 工作流运行：${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`, 
               "- 请首先核对 pglayers 官方扩展目录/支持矩阵，确认 Dockerfile 中列出的全部插件是否都已发布该 PostgreSQL 大版本的镜像层。",
               "- 同时检查 Docker Hub Secrets、Dockerfile 构建日志与 PostgreSQL 版本兼容性。",
