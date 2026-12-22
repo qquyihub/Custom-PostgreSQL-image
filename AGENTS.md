@@ -7,33 +7,99 @@
 1. 阅读 README 和本文件。
 2. 检查工作区状态，不覆盖已有修改。
 3. 涉及工作流时阅读完整 workflow。
-4. 涉及扩展时检查 Dockerfile 及 pglayers 对应版本和架构支持情况。
-5. 以 Dockerfile 为扩展层清单的唯一来源。
+4. 涉及扩展时检查 Dockerfile 及 pglayers 对应 PostgreSQL 大版本和 CPU 架构支持情况。
+5. **Dockerfile 是扩展层清单的唯一来源**；禁止在 workflow、脚本或其他配置文件中维护第二份扩展名称清单。
 
-## 2. 扩展清单与布局
+## 2. 新增扩展（只修改 Dockerfile）
 
-- Dockerfile 中的 pglayers 外部 FROM 是第三方扩展层清单的唯一来源。
-- 新增或移除插件时同步维护对应的 COPY stage。
-- 区分 pglayers 镜像名与 SQL 扩展名。
-- 本仓库只安装扩展文件，不自动配置预加载库，也不自动执行 `CREATE EXTENSION`；由具体应用按需启用。
-- PG17 及以前与 PG18+ 的扩展文件布局不同，修改时必须同时保持两种布局兼容。
+新增扩展时，通常只需要修改 `Dockerfile`，按以下三步添加对应声明。不要为了新增扩展而修改 GitHub Actions workflow。
 
-## 3. GitHub Actions 约束
+假设 pglayers 镜像层名称为 `pgvector`；其他扩展将名称替换为对应的 pglayers layer slug。
 
-- 插件名称从 Dockerfile 动态解析，不在 workflow 中维护第二份插件清单。
-- 上游 digest 检查应覆盖官方基础镜像（受 CHECK_BASE_IMAGE 控制）和所有插件层。
+### 第一步：声明全局构建参数
+
+在 Dockerfile **第一个 FROM 之前**增加：
+
+```dockerfile
+ARG PGVECTOR_IMAGE
+```
+
+所有用于 `FROM` 的镜像参数必须在第一个 `FROM` 之前声明。
+
+### 第二步：声明 pglayers stage
+
+在现有 pglayers stage 区域增加：
+
+```dockerfile
+FROM ${PGVECTOR_IMAGE} AS pglayer_pgvector
+```
+
+stage alias 必须严格使用 `pglayer_<layer>` 格式。layer slug 只允许小写字母、数字和下划线；该名称对应 pglayers 镜像层名称，不一定等于 SQL 中的扩展名。
+
+### 第三步：复制扩展层
+
+在最终镜像阶段增加：
+
+```dockerfile
+COPY --from=pglayer_pgvector / /tmp/pglayers/pgvector/
+```
+
+stage alias、构建参数和临时目录中的 layer 名称必须一一对应。
+
+### 自动化检查流程
+
+提交 Dockerfile 后，GitHub Actions 会自动：
+
+1. 从所有 `FROM ... AS pglayer_<layer>` 声明中发现扩展层，不依赖手工维护的扩展清单。
+2. 检查每个扩展是否同时存在对应的全局 `ARG <LAYER>_IMAGE`、`FROM` stage 和 `COPY --from`。
+3. 为每个 PostgreSQL 大版本解析官方基础镜像和全部扩展层的 digest，并使用固定 digest 构建。
+4. 某个版本缺少任意扩展层时，只跳过该 PostgreSQL 大版本；其他版本继续独立构建。
+5. 从最终镜像中的 `.control` 文件自动发现 SQL 扩展，并在临时测试数据库中检查可用性、执行 `CREATE EXTENSION` 和读取安装版本。
+6. 对 pgvector 执行额外的向量写入、相似度查询和 HNSW 索引测试。其他扩展若有专属功能，应增加对应的集成测试。
+
+扩展清单不应写死在 workflow 中。新增扩展时，除 Dockerfile 外，通常只需同步更新 README 的“已集成扩展”说明。
+
+## 3. 移除或减少扩展
+
+移除扩展时，只需从 Dockerfile 删除该扩展对应的三项声明：
+
+1. 全局 `ARG <LAYER>_IMAGE`。
+2. `FROM ... AS pglayer_<layer>`。
+3. `COPY --from=pglayer_<layer> ...`。
+
+同时从 README 的“已集成扩展”表格删除对应说明。不要在 workflow 中另行删除扩展名称或构建参数；工作流会根据 Dockerfile 当前内容自动重新计算扩展集合。
+
+移除镜像中的扩展文件不会自动删除已经运行的数据库中此前创建的扩展对象。数据库对象的迁移或删除由使用该数据库的应用自行管理。
+
+## 4. 扩展命名、依赖和运行配置
+
+- 区分 pglayers layer slug、Dockerfile 构建参数和 SQL 扩展名；三者不一定相同。
+- 检查 pglayers 对应镜像是否真实发布，并确认 PostgreSQL 大版本及目标 CPU 架构支持情况。
+- 确认扩展层包含安装逻辑要求的文件布局；PG18+ 当前使用独立的 `/extensions/<layer>` 布局，必须提供 `share/extension`；PG17 及以前按扩展层原始目录结构复制。
+- 检查系统库、其他扩展依赖及许可证要求。
+- 需要 `shared_preload_libraries`、额外配置或服务启动参数的扩展，必须根据官方文档单独评估；不要擅自加入全局预加载配置。
+- 本仓库只安装扩展文件，不在镜像构建或数据库首次启动时自动执行 `CREATE EXTENSION`。CI 在临时数据库中执行创建操作只是验证，不会改变发布镜像的默认行为。
+- 新增扩展的专属功能测试应覆盖关键 SQL/API 行为，不要只凭 control 文件存在就认定扩展可用。
+
+## 5. GitHub Actions 与性能约束
+
+- 插件名称必须从 Dockerfile 动态解析；不得在 workflow 中维护第二份清单。
+- 上游 digest 检查覆盖官方基础镜像（受 `CHECK_BASE_IMAGE` 控制）和全部扩展层。
 - digest 基线只能在对应版本成功构建并推送后更新。
 - 日期快照不得覆盖；滚动标签按既定规则更新。
-- cleanup 在标签列表读取失败时必须停止破坏性清理。
-- 永远不得删除匹配 `^pg[0-9]+$` 的滚动标签。
+- cleanup 在 Docker Hub 标签列表读取失败时必须停止破坏性清理；永远不得删除匹配 `^pg[0-9]+$` 的滚动标签。
+- 保持 PostgreSQL 大版本矩阵 `fail-fast: false`，单个大版本失败不得取消其他版本。
+- 验证构建与正式推送构建应共享按 PostgreSQL 大版本隔离的 BuildKit 缓存；不要为了节省时间删除扩展真实创建测试、漏洞门禁、发布后 digest 扫描、SBOM 或 Cosign 签名。
+- 默认 `linux/amd64` 时不需要初始化 QEMU；只有配置非原生目标架构时才启用。
+- Trivy 在同一 job 内只安装一次并重复使用。
 - Docker Hub 登录用户名和访问令牌仅使用 GitHub Actions Repository secrets；镜像仓库名称及非敏感构建策略使用 Repository variables。
-- IMAGE_NAME 必须由 Repository variable 提供，不得在工作流或文档中写入具体仓库名。
-- 工作流开始执行构建计划前必须校验必需的 Repository secrets 和 IMAGE_NAME。
+- `IMAGE_NAME` 必须由 Repository variable 提供，不得在工作流或文档中写入具体仓库名。
 - 保持最小权限，外部输入先校验再用于 shell 操作。
 
-## 4. 验证要求
+## 6. 许可证与验证要求
 
-按修改范围执行可用检查：
+- 新增代码或复制第三方扩展文件前，确认其许可证兼容性；本仓库的 MIT 许可证不替代第三方组件各自的许可证。
+- 修改后按影响范围执行可用检查：
 
 ```bash
 git diff --check
@@ -41,4 +107,4 @@ actionlint .github/workflows/docker-publish.yml
 docker buildx build --platform linux/amd64 --build-arg PG_MAJOR=19 .
 ```
 
-未实际执行的验证不得报告为通过；未完成构建或推送时不得声称镜像已发布。
+- 未实际执行的验证不得报告为通过；未完成构建或推送时不得声称镜像已发布。
