@@ -72,7 +72,8 @@ jobs:
           set -Eeuo pipefail
           mkdir -p audit-results
           image="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
-          digest="$(docker buildx imagetools inspect "${IMAGE_REF}" | awk '$1 == "Digest:" { print $2; exit }')"
+          repo_digest="$(docker image inspect "${IMAGE_REF}" --format '{{index .RepoDigests 0}}')"
+          digest="${repo_digest##*@}"
           [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::无法取得待验证镜像 digest。"; exit 1; }
           image_by_digest="${image}@${digest}"
           identity="https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@${GITHUB_REF}"
