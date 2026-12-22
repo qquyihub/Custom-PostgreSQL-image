@@ -21,5 +21,6 @@
 - `preload.txt` 是启动预加载库清单的唯一维护入口。
 - 初始化 SQL 只在空数据目录首次初始化时运行。
 - PG17 及以前与 PG18+ 的扩展文件和数据目录布局不同，修改时必须分别核对。
-- GitHub Actions 凭据放在 Secrets，非敏感策略参数放在 Variables。
+- Docker Hub 登录用户名和访问令牌放在 GitHub Actions Repository secrets；镜像仓库名称及非敏感策略参数放在 Repository variables。
+- IMAGE_NAME 必须通过 Repository variable 提供，不在代码、模板或文档中写入具体仓库名；部署端在本地 .env 中填写对应值。
 - 任何数据删除、数据卷删除或不可逆数据库操作都必须先取得明确确认。
