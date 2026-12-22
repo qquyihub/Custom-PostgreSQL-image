@@ -177,13 +177,60 @@ DROP TABLE IF EXISTS vector_test;
 
 ## 修改与维护约定
 
-### 新增或移除 pglayers 扩展
+### 新增 pglayers 扩展
 
-1. 在 `Dockerfile` 中新增或移除对应的 pglayers `FROM` stage。
-2. 在最终构建阶段同步新增或移除对应的 `COPY --from`。
-3. 核对扩展层是否支持目标 PostgreSQL 大版本和构建平台。
-4. 不要在镜像中自动执行 `CREATE EXTENSION`；由应用在自己的数据库中按需启用。
-5. 确认 GitHub Actions 能从 Dockerfile 中解析插件清单，不要在工作流中维护第二份插件列表。
+本仓库通过 pglayers 提供的独立扩展镜像层集成扩展。新增扩展时，需要同时声明扩展层并将其文件复制到最终镜像；仅修改 README 或只添加 `FROM` 并不会让扩展进入最终镜像。
+
+#### 1. 确认扩展层可用
+
+先在 [pglayers](https://github.com/pglayers) 项目中确认目标扩展对应的镜像名称、支持的 PostgreSQL 大版本及 CPU 架构。当前 pgvector 使用的镜像名称格式为：
+
+```dockerfile
+ghcr.io/pglayers/pgx-pgvector:${PG_MAJOR}
+```
+
+其他扩展应使用其实际发布的镜像名称，不要直接假设所有扩展都存在或都使用相同标签规则。还要确认该扩展是否有额外依赖，以及是否要求预加载库或其他 PostgreSQL 配置。
+
+#### 2. 在 Dockerfile 中声明扩展层
+
+例如，新增一个名为 `<extension>` 的扩展，在现有 pgvector stage 后增加对应的 stage。将占位符替换为 pglayers 实际提供的扩展名称：
+
+```dockerfile
+FROM ghcr.io/pglayers/pgx-<extension>:${PG_MAJOR} AS pglayer_<extension>
+```
+
+stage alias 使用 `pglayer_<extension>` 格式，并确保名称唯一。由于 Dockerfile 的 `COPY --from` 不支持在镜像引用中展开构建参数，必须先通过独立的 `FROM` 声明扩展层。
+
+#### 3. 将扩展文件复制到临时目录
+
+在最终构建阶段的扩展复制区域增加一条对应的 `COPY --from`：
+
+```dockerfile
+COPY --from=pglayer_<extension> / /tmp/pglayers/<extension>/
+```
+
+其中 `<extension>` 应与上一步的扩展目录名称保持一致。当前 Dockerfile 后续会统一扫描 `/tmp/pglayers/*`，并根据 PostgreSQL 大版本将扩展文件放入对应位置，因此通常不需要为新扩展再编写单独的安装命令。
+
+**不要删除或绕过现有的通用安装逻辑。** PostgreSQL 18 及以上使用独立的 `/extensions/<extension>` 布局，并配置扩展控制文件和动态库搜索路径；PostgreSQL 17 及以前则按扩展层原有目录结构复制文件。
+
+#### 4. 检查扩展兼容性和配置要求
+
+- 确认新增扩展层支持工作流可能构建的 PostgreSQL 大版本和 `BUILD_PLATFORMS` 中配置的所有架构。
+- 确认扩展层包含当前 Dockerfile 安装逻辑要求的文件布局。对于 PostgreSQL 18 及以上，扩展层必须提供 `share/extension` 目录。
+- 检查扩展是否依赖其他系统库或 PostgreSQL 扩展；如有依赖，按 pglayers 的发布说明补齐，并验证最终镜像。
+- 如果扩展要求配置 `shared_preload_libraries` 或其他运行参数，必须单独评估并在文档中说明使用者需要的配置；不要因为添加扩展层就擅自把它加入全局预加载配置。
+- 不要在镜像构建或数据库首次启动时自动执行 `CREATE EXTENSION`。扩展文件随镜像提供，应用仍需在实际使用的数据库中按需启用。
+
+#### 5. 更新扩展清单并验证
+
+- 更新 README 的“已集成扩展”表格，写明扩展用途和数据库启用方式。
+- 检查 GitHub Actions 是否仍能从 Dockerfile 中解析所有 pglayers 插件层；不要在工作流中维护第二份插件列表。
+- 至少检查 Dockerfile 语法，并对新增扩展涉及的 PostgreSQL 版本和目标架构执行实际镜像构建。
+- 构建后进入测试数据库，按扩展官方文档执行对应的 `CREATE EXTENSION` 命令，并验证扩展功能。
+
+#### 6. 移除扩展
+
+移除扩展时，删除 Dockerfile 中对应的 `FROM` stage 和 `COPY --from` 指令，并同步更新 README 的扩展清单。确认没有其他扩展依赖它，再执行构建验证。移除镜像中的扩展文件不会自动从已经运行的数据库中删除此前创建的扩展对象。
 
 ### PostgreSQL 版本兼容
 
