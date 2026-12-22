@@ -1,6 +1,0 @@
-# 大版本迁移时临时叠加此文件：屏蔽镜像内 init SQL，避免 pg_dumpall 导入时重复 CREATE EXTENSION。
-# 只在首次初始化新的空数据卷时使用；导入完成后切回普通 docker-compose.yml。
-services:
-  db:
-    volumes:
-      - ./empty-init:/docker-entrypoint-initdb.d:ro
