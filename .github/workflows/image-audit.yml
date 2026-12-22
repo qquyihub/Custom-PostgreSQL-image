@@ -61,7 +61,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          docker pull "${IMAGE_DIGEST_REF}"
+          docker pull "${IMAGE_REF}"
 
       - name: 安装 Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
