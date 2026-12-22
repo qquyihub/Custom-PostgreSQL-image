@@ -255,23 +255,20 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https
 
 #### 1. 确认扩展层可用
 
-先在 [pglayers](https://github.com/pglayers) 项目中确认目标扩展对应的镜像名称、支持的 PostgreSQL 大版本及 CPU 架构。当前 pgvector 使用的镜像名称格式为：
-
-```dockerfile
-ghcr.io/pglayers/pgx-pgvector:${PG_MAJOR}
-```
+先在 [pglayers](https://github.com/pglayers) 项目中确认目标扩展对应的镜像名称、支持的 PostgreSQL 大版本及 CPU 架构。构建计划会根据扩展名解析对应的 pglayers 镜像，并在构建时固定到实际 manifest digest，例如 `ghcr.io/pglayers/pgx-pgvector:18@sha256:<digest>`。
 
 其他扩展应使用其实际发布的镜像名称，不要直接假设所有扩展都存在或都使用相同标签规则。还要确认该扩展是否有额外依赖，以及是否要求预加载库或其他 PostgreSQL 配置。
 
 #### 2. 在 Dockerfile 中声明扩展层
 
-例如，新增一个名为 `<extension>` 的扩展，在现有 pgvector stage 后增加对应的 stage。将占位符替换为 pglayers 实际提供的扩展名称：
+例如，新增一个名为 `<extension>` 的扩展，先声明专用构建参数，再声明 stage。将 `<EXTENSION>_IMAGE` 替换为大写扩展名对应的参数，例如 pgvector 使用 `PGVECTOR_IMAGE`：
 
 ```dockerfile
-FROM ghcr.io/pglayers/pgx-<extension>:${PG_MAJOR} AS pglayer_<extension>
+ARG <EXTENSION>_IMAGE
+FROM ${<EXTENSION>_IMAGE} AS pglayer_<extension>
 ```
 
-stage alias 使用 `pglayer_<extension>` 格式，并确保名称唯一。由于 Dockerfile 的 `COPY --from` 不支持在镜像引用中展开构建参数，必须先通过独立的 `FROM` 声明扩展层。
+stage alias 必须使用 `pglayer_<extension>` 格式，扩展名应与 pglayers 镜像名称中的名称一致。构建计划会从该 stage alias 解析扩展名并计算 digest。
 
 #### 3. 将扩展文件复制到临时目录
 
@@ -281,7 +278,7 @@ stage alias 使用 `pglayer_<extension>` 格式，并确保名称唯一。由于
 COPY --from=pglayer_<extension> / /tmp/pglayers/<extension>/
 ```
 
-其中 `<extension>` 应与上一步的扩展目录名称保持一致。当前 Dockerfile 后续会统一扫描 `/tmp/pglayers/*`，并根据 PostgreSQL 大版本将扩展文件放入对应位置，因此通常不需要为新扩展再编写单独的安装命令。
+其中 `<extension>` 应与 stage alias 中的名称保持一致。当前 Dockerfile 后续会统一扫描 `/tmp/pglayers/*`，并根据 PostgreSQL 大版本将扩展文件放入对应位置，因此通常不需要为新扩展再编写单独的安装命令。
 
 **不要删除或绕过现有的通用安装逻辑。** PostgreSQL 18 及以上使用独立的 `/extensions/<extension>` 布局，并配置扩展控制文件和动态库搜索路径；PostgreSQL 17 及以前则按扩展层原有目录结构复制文件。
 
@@ -296,7 +293,8 @@ COPY --from=pglayer_<extension> / /tmp/pglayers/<extension>/
 #### 5. 更新扩展清单并验证
 
 - 更新 README 的“已集成扩展”表格，写明扩展用途和数据库启用方式。
-- 检查 GitHub Actions 是否仍能从 Dockerfile 中解析所有 pglayers 插件层；不要在工作流中维护第二份插件列表。
+- 检查 GitHub Actions 是否仍能从 Dockerfile 的 `pglayer_<extension>` stage alias 中解析所有 pglayers 插件层；不要在工作流中维护第二份插件列表。
+- 在 `validate_image` 和 `build-push` 两个 job 的 Docker 构建参数中，都加入对应的 `<EXTENSION>_IMAGE` 参数。构建计划会自动生成对应的带 digest 镜像引用，不能把可变 tag 直接传给 Dockerfile。
 - 至少检查 Dockerfile 语法，并对新增扩展涉及的 PostgreSQL 版本和目标架构执行实际镜像构建。
 - 构建后进入测试数据库，按扩展官方文档执行对应的 `CREATE EXTENSION` 命令，并验证扩展功能。
 
