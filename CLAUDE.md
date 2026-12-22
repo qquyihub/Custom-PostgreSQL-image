@@ -19,6 +19,8 @@
 - Dockerfile 是第三方 pglayers 插件层清单的唯一来源。
 - 本仓库只安装 pglayers 扩展文件，不自动预加载扩展，也不自动执行 `CREATE EXTENSION`；应用按需启用。
 - PG17 及以前与 PG18+ 的扩展文件布局不同，修改时必须分别核对。
+- 默认构建 `linux/amd64,linux/arm64`；Repository variable `BUILD_PLATFORMS` 可切换为受支持的单平台或双平台组合。
+- 多平台测试容器显式指定目标平台；PostgreSQL 初始化就绪检查使用 `127.0.0.1` TCP 和 SQL 探测，避免把仅监听 Unix socket 的临时初始化服务误判为正式服务。
 - Docker Hub 登录用户名和访问令牌放在 GitHub Actions Repository secrets；镜像仓库名称及非敏感构建策略放在 Repository variables。
 - IMAGE_NAME 必须通过 Repository variable 提供，不在代码或文档中写入具体仓库名。
 - 本仓库不维护数据库实例部署、容器编排、运行时环境变量或数据迁移配置。
