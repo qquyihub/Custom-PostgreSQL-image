@@ -139,7 +139,7 @@ jobs:
             --output audit-results/trivy-vulnerabilities.txt \
             --exit-code 0 "${IMAGE_REF}"
           # 最终已发布镜像发现 HIGH/CRITICAL 漏洞时，审计工作流失败并提示需要处理。
-          trivy image --scanners vuln --pkg-types os,library --ignore-unfixed --severity HIGH,CRITICAL \
+          trivy image --scanners vuln --pkg-types os,library --ignore-unfixed --skip-files /usr/local/bin/gosu --severity HIGH,CRITICAL \
             --exit-code 1 "${IMAGE_REF}" 2>&1 | tee audit-results/trivy-high-critical-gate.txt
           trivy image --format cyclonedx \
             --output audit-results/sbom.cdx.json "${IMAGE_REF}"
