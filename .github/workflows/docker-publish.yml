@@ -1,15 +1,13 @@
 name: PostgreSQL Image
 
 on:
-  # 只有镜像构成、初始化 SQL、预加载配置或本工作流变更才强制重建。
+  # 只有镜像构成或本工作流变更才强制重建。
   push:
     branches:
       - main
     paths:
       - Dockerfile
       - .dockerignore
-      - preload.txt
-      - init/**
       - .github/workflows/docker-publish.yml
 
   # 每周一运行一次，检查官方基础镜像与所有 pglayers 插件层的 digest。
