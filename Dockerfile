@@ -46,4 +46,7 @@ RUN set -eux; \
             cp -a "${source_dir}/." /; \
         done; \
     fi; \
+    mkdir -p /usr/local/share; \
+    find /tmp/pglayers -type f -path '*/share/extension/*.control' -printf '%f\n' | sed 's/\.control$//' | sort -u > /usr/local/share/pglayers-extensions.txt; \
+    if [ ! -s /usr/local/share/pglayers-extensions.txt ]; then echo "ERROR: pglayers 层未提供任何扩展 control 文件。" >&2; exit 1; fi; \
     rm -rf /tmp/pglayers

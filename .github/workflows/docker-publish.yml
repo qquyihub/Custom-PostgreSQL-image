@@ -9,7 +9,6 @@ on:
       - Dockerfile
       - .dockerignore
       - .github/workflows/docker-publish.yml
-      - .github/workflows/image-audit.yml
 
   # Pull Request 只执行各目标平台构建、漏洞扫描和集成测试，不推送镜像。
   pull_request:
@@ -19,7 +18,6 @@ on:
       - Dockerfile
       - .dockerignore
       - .github/workflows/docker-publish.yml
-      - .github/workflows/image-audit.yml
       - README.md
 
   # 每周一运行一次，检查官方基础镜像与所有 pglayers 插件层的 digest。
@@ -339,25 +337,35 @@ jobs:
             rows=()
             missing_items=()
 
-            # 无论是否将基础镜像变化纳入定时触发判断，构建时始终固定到本轮解析出的 digest。
-            base_digest="$(manifest_index_digest "postgres:${major}")"
-            base_ref="postgres:${major}@${base_digest}"
-            if [[ "${CHECK_BASE_IMAGE}" == "true" ]]; then
-              rows+=("base=${base_digest}")
-            else
-              rows+=("base=SKIPPED_BY_CHECK_BASE_IMAGE")
+            # 每个 PostgreSQL 大版本独立解析官方基础镜像和全部扩展层。
+            # 任一层缺失时只跳过当前 major，不让它阻断其他版本。
+            base_digest=""
+            if ! base_digest="$(manifest_index_digest "postgres:${major}" 2>/dev/null)"; then
+              missing_items+=("postgres:${major}")
             fi
-
+            base_ref=""
+            if [[ -n "${base_digest}" ]]; then
+              base_ref="postgres:${major}@${base_digest}"
+              if [[ "${CHECK_BASE_IMAGE}" == "true" ]]; then
+                rows+=("base=${base_digest}")
+              else
+                rows+=("base=SKIPPED_BY_CHECK_BASE_IMAGE")
+              fi
+            fi
             component_refs_json='{}'
             for plugin in "${PLUGINS[@]}"; do
               image_ref="ghcr.io/pglayers/pgx-${plugin}:${major}"
-              plugin_digest="$(manifest_index_digest "${image_ref}")"
+              if ! plugin_digest="$(manifest_index_digest "${image_ref}" 2>/dev/null)"; then
+                missing_items+=("${plugin}")
+                continue
+              fi
               pinned_ref="${image_ref}@${plugin_digest}"
               component_refs_json="$(jq -cn --argjson current "${component_refs_json}" --arg key "${plugin}" --arg value "${pinned_ref}" '$current + {($key): $value}')"
               rows+=("${plugin}=${plugin_digest}")
             done
-
-            PINNED_IMAGES_JSON="$(jq -cn --argjson current "${PINNED_IMAGES_JSON}" --arg major "${major}" --arg base "${base_ref}" --argjson components "${component_refs_json}" '$current + {($major): ({base: $base} + $components)}')"
+            if [[ "${#missing_items[@]}" -eq 0 ]]; then
+              PINNED_IMAGES_JSON="$(jq -cn --argjson current "${PINNED_IMAGES_JSON}" --arg major "${major}" --arg base "${base_ref}" --argjson components "${component_refs_json}" '$current + {($major): ({base: $base} + $components)}')"
+            fi
 
 
             # 每个大版本单独保存可读组件列表；整个文件排序后再做 SHA-256 指纹。
@@ -378,36 +386,41 @@ jobs:
             action="SKIP"
             reason="所有上游 digest 与上次成功构建基线一致"
 
-            case "${EVENT_NAME}" in
-              push)
-                action="BUILD"
-                reason="push main 命中 paths，强制构建全部滚动版本"
-                ;;
-              pull_request)
-                action="BUILD"
-                reason="Pull Request：仅执行目标架构构建、漏洞扫描和最终镜像集成测试，不推送"
-                ;;
-              workflow_dispatch)
-                action="BUILD"
-                if [[ -z "${requested}" ]]; then
-                  reason="workflow_dispatch 留空，强制构建最新 ${KEEP_MAJORS} 个官方 GA 大版本"
-                else
-                  reason="workflow_dispatch 手动指定构建该官方大版本"
-                fi
-                ;;
-              schedule)
-                if [[ "${#missing_items[@]}" -gt 0 ]]; then
+            if [[ "${#missing_items[@]}" -gt 0 ]]; then
+              action="SKIP"
+              reason="缺少当前 PostgreSQL 大版本所需的基础镜像或扩展层：${missing_items[*]}；仅跳过 PG${major}"
+            else
+              case "${EVENT_NAME}" in
+                push)
                   action="BUILD"
-                  reason="插件/基础层 manifest 不可读，安排重试：${missing_items[*]}"
-                elif [[ ! -f "${baseline_file}" ]]; then
+                  reason="push main 命中 paths，强制构建全部滚动版本"
+                  ;;
+                pull_request)
                   action="BUILD"
-                  reason="没有历史成功构建基线，执行首次构建"
-                elif [[ "${#changed_items[@]}" -gt 0 ]]; then
+                  reason="Pull Request：仅执行目标架构构建、漏洞扫描和最终镜像集成测试，不推送"
+                  ;;
+                workflow_dispatch)
                   action="BUILD"
-                  reason="digest 变化：${changed_items[*]}"
-                fi
-                ;;
-            esac
+                  if [[ -z "${requested}" ]]; then
+                    reason="workflow_dispatch 留空，强制构建最新 ${KEEP_MAJORS} 个官方 GA 大版本"
+                  else
+                    reason="workflow_dispatch 手动指定构建该官方大版本"
+                  fi
+                  ;;
+                schedule)
+                  if [[ "${#missing_items[@]}" -gt 0 ]]; then
+                    action="BUILD"
+                    reason="插件/基础层 manifest 不可读，安排重试：${missing_items[*]}"
+                  elif [[ ! -f "${baseline_file}" ]]; then
+                    action="BUILD"
+                    reason="没有历史成功构建基线，执行首次构建"
+                  elif [[ "${#changed_items[@]}" -gt 0 ]]; then
+                    action="BUILD"
+                    reason="digest 变化：${changed_items[*]}"
+                  fi
+                  ;;
+              esac
+            fi
 
             # 把每个版本的动作写入 job summary，方便直接查看变化来源。
             {
@@ -466,14 +479,16 @@ jobs:
           retention-days: 3
           include-hidden-files: true
 
-  validate_image:
-    name: 构建前扫描与集成测试 PG ${{ matrix.pg_major }}
+  build-push:
+    name: 验证并独立发布 PG ${{ matrix.pg_major }}
     needs: plan
     if: ${{ needs.plan.outputs.build_majors != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
+      issues: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -526,7 +541,6 @@ jobs:
           set -Eeuo pipefail
           mkdir -p validation-results
           base_image="$(jq -er '.base' <<< "${PINNED_IMAGES}")"
-          pgvector_image="$(jq -er '.pgvector' <<< "${PINNED_IMAGES}")"
           IFS=',' read -r -a platforms <<< "${BUILD_PLATFORMS}"
 
           for platform in "${platforms[@]}"; do
@@ -536,10 +550,13 @@ jobs:
             docker rm -f "${container}" >/dev/null 2>&1 || true
 
             echo "## ${PG_MAJOR} / ${platform}" | tee -a validation-results/summary.txt
-            docker buildx build --pull --platform "${platform}" --load \
-              --build-arg "PG_MAJOR=${PG_MAJOR}" \
-              --build-arg "PG_BASE_IMAGE=${base_image}" \
-              --build-arg "PGVECTOR_IMAGE=${pgvector_image}" \
+            build_args=(--build-arg "PG_MAJOR=${PG_MAJOR}" --build-arg "PG_BASE_IMAGE=${base_image}")
+            while IFS= read -r plugin; do
+              [[ -n "${plugin}" ]] || continue
+              plugin_image="$(jq -er --arg key "${plugin}" '.[$key]' <<< "${PINNED_IMAGES}")"
+              build_args+=(--build-arg "${plugin^^}_IMAGE=${plugin_image}")
+            done < <(jq -r 'keys[] | select(. != "base")' <<< "${PINNED_IMAGES}")
+            docker buildx build --pull --platform "${platform}" --load "${build_args[@]}" \
               --tag "${image}" . 2>&1 | tee "validation-results/build-${safe_platform}.log"
 
             trivy image --scanners vuln,secret --severity HIGH,CRITICAL \
@@ -575,21 +592,31 @@ jobs:
 
             actual_major="$(docker exec "${container}" psql -U postgres -d postgres -Atqc "SELECT current_setting('server_version_num')::int / 10000;")"
             [[ "${actual_major}" == "${PG_MAJOR}" ]] || { echo "::error::预期 PostgreSQL ${PG_MAJOR}，实际为 ${actual_major}。"; exit 1; }
-            available_vector="$(docker exec "${container}" psql -U postgres -d postgres -Atqc "SELECT default_version FROM pg_available_extensions WHERE name = 'vector';")"
-            [[ -n "${available_vector}" ]] || { echo "::error::最终镜像未发现 pgvector 扩展控制文件。"; exit 1; }
-
+            required_extensions="$(docker exec "${container}" sh -ec 'cat /usr/local/share/pglayers-extensions.txt')"
+            [[ -n "${required_extensions}" ]] || { echo "::error::最终镜像没有记录任何来自 pglayers 层的扩展 control 文件。"; exit 1; }
+            while IFS= read -r extension; do
+              [[ -n "${extension}" ]] || continue
+              [[ "${extension}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "::error::非法扩展标识符：${extension}"; exit 1; }
+              available="$(docker exec "${container}" psql -U postgres -d postgres -Atqc "SELECT default_version FROM pg_available_extensions WHERE name = '${extension}';")"
+              [[ -n "${available}" ]] || { echo "::error::PG${PG_MAJOR} 最终镜像缺少扩展 ${extension}。"; exit 1; }
+              docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
+                -c "CREATE EXTENSION \"${extension}\";" \
+                -c "SELECT extname, extversion FROM pg_extension WHERE extname = '${extension}';" \
+                | tee -a "validation-results/extensions-${safe_platform}.txt"
+            done <<< "${required_extensions}"
             docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
               -c "SELECT version();" \
-              -c "SELECT name, default_version FROM pg_available_extensions WHERE name = 'vector';" \
-              -c "CREATE EXTENSION vector;" \
-              -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';" \
-              -c "CREATE TABLE vector_audit_test (id bigserial PRIMARY KEY, embedding vector(3));" \
-              -c "INSERT INTO vector_audit_test (embedding) VALUES ('[1,2,3]'), ('[2,3,4]'), ('[3,4,5]');" \
-              -c "CREATE INDEX vector_audit_hnsw ON vector_audit_test USING hnsw (embedding vector_cosine_ops);" \
-              -c "SELECT id, embedding <=> '[1,2,3]' AS cosine_distance FROM vector_audit_test ORDER BY embedding <=> '[1,2,3]' LIMIT 3;" \
               -c "CREATE TABLE image_stability_probe (id integer PRIMARY KEY, marker text NOT NULL);" \
               -c "INSERT INTO image_stability_probe VALUES (1, 'volume-data-survives-restart');" \
               | tee "validation-results/runtime-${safe_platform}.txt"
+            if grep -qx 'vector' <<< "${required_extensions}"; then
+              docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
+                -c "CREATE TABLE vector_audit_test (id bigserial PRIMARY KEY, embedding vector(3));" \
+                -c "INSERT INTO vector_audit_test (embedding) VALUES ('[1,2,3]'), ('[2,3,4]'), ('[3,4,5]');" \
+                -c "CREATE INDEX vector_audit_hnsw ON vector_audit_test USING hnsw (embedding vector_cosine_ops);" \
+                -c "SELECT id, embedding <=> '[1,2,3]' AS cosine_distance FROM vector_audit_test ORDER BY embedding <=> '[1,2,3]' LIMIT 3;" \
+                | tee "validation-results/pgvector-${safe_platform}.txt"
+            fi
 
             docker exec -e PGPASSWORD='AuditOnly_ChangeMe_2026' "${container}" \
               pgbench -i -s 1 -h 127.0.0.1 -U postgres postgres \
@@ -644,47 +671,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  build-push:
-    name: 构建并推送 PG ${{ matrix.pg_major }}
-    needs:
-      - plan
-      - validate_image
-    if: ${{ github.event_name != 'pull_request' && needs.plan.outputs.build_majors != '[]' && needs.validate_image.result == 'success' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # 创建/更新构建失败 Issue 必须显式授予 issues: write。
-      issues: write
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        pg_major: ${{ fromJSON(needs.plan.outputs.build_majors) }}
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: 设置 QEMU
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
-        with:
-          image: ${{ needs.plan.outputs.qemu_image }}
-
-      - name: 设置 Docker Buildx
-        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
-        with:
-          version: v0.39.1
-          driver-opts: image=${{ needs.plan.outputs.buildkit_image }}
-
-      - name: 登录 Docker Hub
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # 快照 tag 按日期命名，同一天重复运行时不能覆盖已经存在的快照。
-      # 如果当天快照已存在，metadata-action 只生成滚动 tag，仍正常更新镜像。
       - name: 检查当天快照标签是否已存在
+        if: ${{ github.event_name != 'pull_request' }}
         id: snapshot
         shell: bash
         env:
@@ -729,6 +717,7 @@ jobs:
 
       # 将 workflow_dispatch 的 major:tag 映射解析为当前矩阵版本的额外标签。
       - name: 解析可选的自定义 Docker Hub 标签
+        if: ${{ github.event_name != 'pull_request' }}
         id: custom-tag
         shell: bash
         env:
@@ -753,6 +742,7 @@ jobs:
 
       # 双标签：滚动 pg<major> 每次覆盖；日期快照只在不存在时创建；自定义别名按需附加。
       - name: 生成镜像标签与 OCI 元数据
+        if: ${{ github.event_name != 'pull_request' }}
         id: meta
         uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
         with:
@@ -764,7 +754,28 @@ jobs:
           flavor: |
             latest=false
 
+      - name: 生成当前大版本的扩展构建参数
+        id: build-args
+        if: ${{ github.event_name != 'pull_request' }}
+        shell: bash
+        env:
+          PG_MAJOR: ${{ matrix.pg_major }}
+          PINNED_IMAGES: ${{ toJSON(fromJSON(needs.plan.outputs.pinned_images)[matrix.pg_major]) }}
+        run: |
+          set -Eeuo pipefail
+          {
+            echo "args<<EOF"
+            echo "PG_MAJOR=${PG_MAJOR}"
+            echo "PG_BASE_IMAGE=$(jq -er '.base' <<< "${PINNED_IMAGES}")"
+            while IFS= read -r plugin; do
+              [[ -n "${plugin}" ]] || continue
+              echo "${plugin^^}_IMAGE=$(jq -er --arg key "${plugin}" '.[$key]' <<< "${PINNED_IMAGES}")"
+            done < <(jq -r 'keys[] | select(. != "base")' <<< "${PINNED_IMAGES}")
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
       - name: 构建并推送镜像
+        if: ${{ github.event_name != 'pull_request' }}
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -775,10 +786,7 @@ jobs:
           pull: true
           sbom: generator=${{ needs.plan.outputs.sbom_generator_image }}
           provenance: mode=max
-          build-args: |
-            PG_MAJOR=${{ matrix.pg_major }}
-            PG_BASE_IMAGE=${{ fromJSON(needs.plan.outputs.pinned_images)[matrix.pg_major].base }}
-            PGVECTOR_IMAGE=${{ fromJSON(needs.plan.outputs.pinned_images)[matrix.pg_major].pgvector }}
+          build-args: ${{ steps.build-args.outputs.args }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # 每个 PostgreSQL major 使用独立 GHA BuildKit 缓存 scope。
@@ -786,6 +794,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.pg_major }}
 
       - name: 安装 Trivy
+        if: ${{ github.event_name != 'pull_request' }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -800,6 +809,7 @@ jobs:
           sudo install /tmp/trivy /usr/local/bin/trivy
 
       - name: 扫描最终推送镜像并生成 CycloneDX SBOM
+        if: ${{ github.event_name != 'pull_request' }}
         id: final-audit
         shell: bash
         env:
@@ -819,9 +829,11 @@ jobs:
           printf '%s\n' "${image_ref}" > final-image-report/image-digest.txt
 
       - name: 安装 Cosign
+        if: ${{ github.event_name != 'pull_request' }}
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: 使用 GitHub OIDC 对镜像签名并签署 SBOM 证明
+        if: ${{ github.event_name != 'pull_request' }}
         shell: bash
         env:
           IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
@@ -835,7 +847,7 @@ jobs:
           cosign version
 
       - name: 上传最终镜像扫描报告与 SBOM
-        if: always()
+        if: ${{ github.event_name != 'pull_request' && (always()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: postgres-final-image-${{ matrix.pg_major }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -845,7 +857,7 @@ jobs:
 
       # 该标记只有在本版本镜像成功推送后才上传；cleanup 用它决定是否晋升 digest 基线。
       - name: 记录成功构建的大版本
-        if: success()
+        if: ${{ github.event_name != 'pull_request' && (success()) }}
         shell: bash
         env:
           PG_MAJOR: ${{ matrix.pg_major }}
@@ -855,7 +867,7 @@ jobs:
           printf '%s\n' "${PG_MAJOR}" > "${RUNNER_TEMP}/built-marker/pg${PG_MAJOR}.txt"
 
       - name: 上传成功构建标记
-        if: success()
+        if: ${{ github.event_name != 'pull_request' && (success()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-pg${{ matrix.pg_major }}-${{ github.run_attempt }}
@@ -865,7 +877,7 @@ jobs:
 
       # 某个 PG major 构建失败时创建同标题 Issue；已有同标题未关闭 Issue 则追加评论。
       - name: 创建或更新构建失败 Issue
-        if: failure()
+        if: ${{ github.event_name != 'pull_request' && (failure()) }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PG_MAJOR: ${{ matrix.pg_major }}
@@ -904,6 +916,7 @@ jobs:
               const created = await github.rest.issues.create({ owner, repo, title, body });
               core.info(`已创建构建失败 Issue #${created.data.number}。`);
             }
+
 
   cleanup-snapshots:
     name: 清理快照并提交成功构建基线
