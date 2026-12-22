@@ -195,7 +195,7 @@ CHECK_BASE_IMAGE=false 仅表示不把基础镜像 digest 变化作为定时构�
 
 ### 发布前集成测试
 
-工作流会对 BUILD_PLATFORMS 中的每个目标架构分别构建最终镜像，启动临时 PostgreSQL，检查数据库就绪状态和实际大版本，执行 CREATE EXTENSION vector、向量写入与相似度查询，并创建 HNSW 索引。任一架构构建、漏洞扫描或数据库测试失败，该版本不会推送到 Docker Hub。
+工作流会对 BUILD_PLATFORMS 中的每个目标架构分别构建最终镜像，检查 PostgreSQL 实际大版本和 pgvector 扩展控制文件，启动临时数据库并执行 CREATE EXTENSION vector、向量写入、相似度查询和 HNSW 索引测试。随后使用独立临时数据卷执行 pgbench 并发事务测试、两次停止/启动、删除并重建容器，确认数据卷中的测试数据仍可读取。任一架构构建、漏洞扫描、扩展测试、并发事务、重启或数据持久化测试失败，该版本不会推送到 Docker Hub。
 
 ### SBOM、构建证明与签名
 
@@ -231,7 +231,7 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https
 | 镜像配置 | 镜像环境变量、声明的数据卷、`PGDATA` 和 PostgreSQL 数据目录 |
 | PostgreSQL 版本 | 实际执行 `postgres --version`，并核对标签对应的大版本 |
 | 软件包 | Debian 软件包名称和版本清单 |
-| 扩展文件 | 检查 `vector.control`、`vector.so`、PostGIS 控制文件及动态库是否存在 |
+| 扩展文件 | 检查 `vector.control`、`vector.so` 是否存在，并确认 PostgreSQL 能发现和加载 pgvector |
 | 漏洞与敏感信息 | 使用 Trivy 检查 HIGH、CRITICAL 漏洞和镜像中的敏感信息 |
 | SBOM 与签名 | 生成 CycloneDX 软件物料清单，并验证镜像 Cosign 签名和 SBOM attestation |
 | 实际运行 | 启动一次性 PostgreSQL 容器，检查数据库就绪状态，创建 pgvector 扩展、执行向量查询并创建 HNSW 索引 |
@@ -247,7 +247,7 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https
 
 ### 当前扩展范围说明
 
-当前仓库的 Dockerfile 只集成 `pgvector`，没有声明 PostGIS 扩展层。因此，即使 Docker Hub 镜像仓库名称中包含 `postgis`，也不能据此认为镜像包含 PostGIS。审计会检查并记录 PostGIS 文件和可用扩展情况，但当前强制验证的是 pgvector。
+当前仓库的 Dockerfile 只集成 `pgvector`，没有声明 PostGIS 扩展层。因此，即使 Docker Hub 镜像仓库名称中包含 `postgis`，也不能据此认为镜像包含 PostGIS。扩展完整性验证以 Dockerfile 声明的扩展层为准；当前唯一需要集成和强制验证的第三方扩展是 pgvector。
 
 ## 修改与维护约定
 
