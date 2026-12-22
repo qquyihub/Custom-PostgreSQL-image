@@ -542,11 +542,15 @@ jobs:
               --build-arg "PGVECTOR_IMAGE=${pgvector_image}" \
               --tag "${image}" . 2>&1 | tee "validation-results/build-${safe_platform}.log"
 
-            trivy image --scanners vuln --severity HIGH,CRITICAL \
+            trivy image --scanners vuln,secret --severity HIGH,CRITICAL \
               --format json --output "validation-results/trivy-${safe_platform}.json" \
               --exit-code 0 "${image}"
+            trivy image --scanners secret --severity HIGH,CRITICAL \
+              --exit-code 1 "${image}" 2>&1 | tee "validation-results/trivy-secret-gate-${safe_platform}.txt"
             trivy image --scanners vuln --pkg-types os,library --ignore-unfixed --skip-files /usr/local/bin/gosu --severity HIGH,CRITICAL \
-              --exit-code 1 "${image}" 2>&1 | tee "validation-results/trivy-gate-${safe_platform}.txt"
+              --exit-code 1 "${image}" 2>&1 | tee "validation-results/trivy-vulnerability-gate-${safe_platform}.txt"
+            trivy image --format cyclonedx \
+              --output "validation-results/sbom-${safe_platform}.cdx.json" "${image}"
 
             pgdata="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${image}" | sed -n 's/^PGDATA=//p' | tail -n 1)"
             [[ -n "${pgdata}" ]] || { echo "::error::镜像没有声明 PGDATA，无法验证持久化目录。"; exit 1; }
