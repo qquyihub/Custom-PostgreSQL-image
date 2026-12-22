@@ -1,6 +1,6 @@
-# PostgreSQL NAS 自定义镜像流水线
+# PostgreSQL 自定义镜像流水线
 
-基于官方 `postgres:<major>`，叠加 pglayers 的 `pgvector`、`pg_cron`、`pg_stat_monitor` 三个扩展层；GitHub Actions 自动发现官方 PostgreSQL GA 大版本、检测上游 digest、构建并推送 Docker Hub；NAS 通过 Compose 拉取运行。
+基于官方 `postgres:<major>`，叠加 pglayers 的 `pgvector`、`pg_cron`、`pg_stat_monitor` 三个扩展层；GitHub Actions 自动发现官方 PostgreSQL GA 大版本、检测上游 digest、构建并推送 Docker Hub；部署环境通过 Compose 拉取运行。
 
 ## 1. 仓库结构
 
@@ -31,16 +31,41 @@
 
 | 文件 | 面向对象 | 内容职责 |
 |---|---|---|
-| `AGENTS.md` | 所有 AI 编码代理（Claude Code、Codex、Cursor、Copilot Agent 等） | 项目架构、文件单一真源、Dockerfile/扩展布局约束、版本与标签不变量、digest/缓存/快照规则、NAS 数据安全、通用验证要求 |
+| `AGENTS.md` | 所有 AI 编码代理（Claude Code、Codex、Cursor、Copilot Agent 等） | 项目架构、文件单一真源、Dockerfile/扩展布局约束、版本与标签不变量、digest/缓存/快照规则、部署环境 数据安全、通用验证要求 |
 | `CLAUDE.md` | Claude Code | Claude Code 开始任务的读取顺序、任务到文件的路由表、插件修改步骤、workflow 专项检查清单、验证与文档同步流程 |
 
 **使用要求：** Claude Code 开始任务时先阅读 `AGENTS.md`，再阅读 `CLAUDE.md`；其他编码代理至少阅读 `AGENTS.md`。如果实现与文档出现不一致，先检查当前 Dockerfile、workflow 和 Compose 的真实行为，再修正文档，不要按过时说明继续修改。
 
 两份说明文件仅约束 AI 代理的工作方式，不参与 Docker 镜像构建；修改它们不会触发本工作流的镜像构建。
 
+
+
+## 1.2 应用兼容性与 PostgreSQL 扩展
+
+当前计划接入 PostgreSQL 的应用及扩展需求如下。这里区分 PostgreSQL 服务端扩展与应用运行时数据库驱动：
+
+| 应用 | PostgreSQL 用途 | 本镜像需要提供的服务端扩展 |
+|---|---|---|
+| AFFiNE | 主数据库；AI 向量检索功能 | `pgvector`（AI 向量功能启用时） |
+| Memos | 主数据库 | 无额外扩展 |
+| OpenList | 主数据库 | 无额外扩展 |
+| Fast Note Sync Service | 主数据库及可选独立用户数据库 | 无额外扩展 |
+| Vaultwarden | 主数据库；需使用启用了 PostgreSQL 后端的应用构建 | 无额外扩展 |
+| Lsky Pro+ | 主数据库 | 无额外扩展；应用容器需提供 PHP `pgsql` / `pdo_pgsql` 驱动 |
+
+Dockerfile 已包含 pglayers 的 `pgvector` 插件层。启用 AFFiNE AI 向量功能时，需在 **AFFiNE 实际使用的数据库** 中执行：
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+PostgreSQL 扩展按数据库启用。镜像中的初始化 SQL 只会在空数据目录首次初始化时对默认数据库执行，不能据此认为其他业务数据库也已启用 `vector`。对已经存在的数据库，应逐个连接到目标数据库执行上述语句。其他列出的应用不要求为了自身运行而安装额外 PostgreSQL 服务端扩展。
+
+本镜像当前还保留 `pg_cron`、`pg_stat_monitor`、`pg_stat_statements` 及 contrib 扩展配置。这些属于镜像已有的调度/监控/通用数据库能力，并非上述六个应用的共同依赖；除非确认不再使用，不应仅因应用接入清单而擅自移除。
+
 ## 2. GitHub 仓库配置
 
-先在 Docker Hub 创建目标仓库，例如 `你的用户名/postgres-nas`（公开或私有均可），确保账号有写入权限。然后在 GitHub 仓库 `Settings -> Secrets and variables -> Actions -> Secrets` 添加：
+先在 Docker Hub 创建目标仓库，例如 `你的用户名/uyihub-postgis`（公开或私有均可），确保账号有写入权限。然后在 GitHub 仓库 `Settings -> Secrets and variables -> Actions -> Secrets` 添加：
 
 | Secret | 内容 |
 |---|---|
@@ -53,7 +78,7 @@
 
 | 变量 | 默认值 | 说明 |
 |---|---:|---|
-| `IMAGE_NAME` | `postgres-nas` | Docker Hub 仓库名；Compose `.env` 中保持一致 |
+| `IMAGE_NAME` | `uyihub-postgis` | Docker Hub 仓库名；Compose `.env` 中保持一致 |
 | `KEEP_MAJORS` | `3` | 自动保留最新几个纯数字 PostgreSQL 大版本 |
 | `KEEP_SNAPSHOTS` | `5` | 每个活跃大版本保留多少日期快照 |
 | `CHECK_BASE_IMAGE` | `true` | 是否将 `postgres:<major>` digest 纳入检测 |
@@ -92,12 +117,12 @@
 
 ### 手动构建的实际操作步骤
 
-1. 打开 GitHub 仓库，进入 `Actions`，选择左侧 `PostgreSQL NAS Image`。
+1. 打开 GitHub 仓库，进入 `Actions`，选择左侧 `PostgreSQL Image`。
 2. 点击 `Run workflow`，选择目标分支（通常为 `main`）。
 3. `force_majors` 留空表示强制构建最新 3 个；填写 `19` 表示只构建 PG19；填写 `19,17` 表示构建 PG19 和 PG17。不要填写 `pg19`，这里只接受官方 PostgreSQL 大版本数字。
 4. `custom_tags` 是可选项。例如 `19:pg19-staging,17:pg17-test`，表示给 PG19 和 PG17 分别额外发布两个 Docker Hub 标签。只需要标准标签时留空。
 5. 点击运行，等待 `plan` 和 `build-push` 完成。打开运行摘要确认目标版本、插件清单、动作原因和构建结果；只有构建成功后，才在 Docker Hub 使用对应标签。
-6. NAS 不运行构建命令。只修改 NAS 的 `.env` 中 `IMAGE_TAG`，然后执行 `docker compose pull && docker compose up -d`。
+6. 部署环境不运行构建命令。只修改 部署环境 的 `.env` 中 `IMAGE_TAG`，然后执行 `docker compose pull && docker compose up -d`。
 
 **示例：** 只构建 PG19 并发布 `pg19-staging`：
 
@@ -106,7 +131,7 @@ force_majors = 19
 custom_tags = 19:pg19-staging
 ```
 
-构建成功后，NAS 可选择任一存在的标签：
+构建成功后，部署环境可选择任一存在的标签：
 
 ```dotenv
 IMAGE_TAG=pg19-staging
@@ -145,9 +170,9 @@ Dockerfile 中每个 pglayers 插件先通过独立的 `FROM ghcr.io/pglayers/pg
 
 这里有一个 Dockerfile 语法约束：`COPY --from=` 的值不能使用 `ARG` 拼接镜像引用，所以不能直接写 `COPY --from=ghcr.io/pglayers/pgx-foo:${PG_MAJOR}`。本方案把动态镜像引用放在 `FROM`（其支持全局 `ARG`），再用固定 stage alias 进行 `COPY`。新增插件需要增加一条外部层 `FROM` 和一条对应 `COPY`；plan 只从这些 `FROM` 行提取插件名。这样既能保持版本动态，也不会写出无法构建的 Dockerfile。PG18+ 如果像 PG17 那样把三个层直接 COPY 到 `/`，会失去扩展文件隔离。
 
-## 6. NAS 部署
+## 6. PostgreSQL 部署
 
-将 `docker-compose.yml` 和 `.env.example` 放在 NAS 同一目录：
+将 `docker-compose.yml` 和 `.env.example` 放在同一目录：
 
 ```bash
 cp .env.example .env
@@ -157,10 +182,10 @@ cp .env.example .env
 
 - `DOCKERHUB_USERNAME`：替换为 Docker Hub 用户名。
 - `IMAGE_NAME`：必须与 GitHub workflow 顶部一致。
-- `PG_MAJOR`：NAS 当前实际运行的大版本，示例为 `19`，仅供运维记录和迁移时确认。
+- `PG_MAJOR`：当前实际运行的大版本，示例为 `19`，仅供运维记录和迁移时确认。
 - `IMAGE_TAG`：当前部署标签，默认 `pg19`；回滚时可直接改为 `pg19-20261215`。
 - `POSTGRES_PASSWORD`：换成强密码。
-- `POSTGRES_BIND_ADDRESS`：默认 `127.0.0.1`。需要局域网访问时填写 NAS 的局域网 IP，并在防火墙中限制来源；不要无保护暴露到公网。
+- `POSTGRES_BIND_ADDRESS`：默认 `127.0.0.1`。需要局域网访问时填写 服务器的局域网 IP，并在防火墙中限制来源；不要无保护暴露到公网。
 - `PGDATA_MOUNT`：PG18+ 使用 `/var/lib/postgresql`；PG17 及以前使用 `/var/lib/postgresql/data`。
 - `POSTGRES_VOLUME_NAME`：当前版本的数据卷名称；同一大版本更新时不变。
 
@@ -176,7 +201,7 @@ docker compose logs -f db
 
 首次启动时官方 entrypoint 会执行 `/docker-entrypoint-initdb.d/` 下的 SQL。脚本只对空数据目录执行一次；已有数据卷不会重复执行初始化 SQL。
 
-如手动构建时发布了自定义标签，例如 `pg19-staging`，NAS 无需构建任何内容，只需把 `.env` 中的 `IMAGE_TAG` 改为该 Docker Hub 标签：
+如手动构建时发布了自定义标签，例如 `pg19-staging`，部署环境无需构建任何内容，只需把 `.env` 中的 `IMAGE_TAG` 改为该 Docker Hub 标签：
 
 ```dotenv
 IMAGE_TAG=pg19-staging
@@ -189,7 +214,7 @@ docker compose pull
 docker compose up -d
 ```
 
-NAS 拉取的是 GitHub Actions 已经构建并推送完成的镜像。不要在 NAS 上运行 `docker build`。
+部署环境拉取的是 GitHub Actions 已经构建并推送完成的镜像。不要在部署环境中运行 `docker build`。
 
 ## 7. 日常更新
 
@@ -309,7 +334,7 @@ git push origin main
 
 push 到 `main` 且命中 workflow 的 paths 后，会强制构建当前自动滚动的最新 `KEEP_MAJORS` 个 PostgreSQL 大版本（默认 3 个）。`plan` 会自动发现新插件并在摘要中列出它；构建成功后，镜像推送到 Docker Hub。
 
-如果只想构建一个指定版本，或新增插件尚未覆盖最新三个大版本，可到 GitHub `Actions -> PostgreSQL NAS Image -> Run workflow` 手动执行：
+如果只想构建一个指定版本，或新增插件尚未覆盖最新三个大版本，可到 GitHub `Actions -> PostgreSQL Image -> Run workflow` 手动执行：
 
 | 输入 | 示例 | 结果 |
 |---|---|---|
@@ -387,14 +412,14 @@ push 到 `main` 后会强制重建当前最新三个滚动大版本。plan 的�
 
 > 当前 Dockerfile 和 plan 都要求至少保留一个 pglayers 插件层：PG18+ 构建逻辑需要扫描到至少一个 `share/extension` 目录，plan 也会在找不到任何 pglayers 外部层时主动失败。因此，本版本支持从多个插件中移除一部分，但不支持将 pglayers 插件全部清空。若确实需要纯官方 PostgreSQL 镜像，应另行调整 Dockerfile 的 PG18+ 空扩展路径处理和 plan 的空插件清单校验。
 
-### 9.3 已经运行的 NAS 数据库如何启用新增插件
+### 9.3 已经运行的 PostgreSQL 数据库如何启用新增插件
 
-`/docker-entrypoint-initdb.d/` 中的 SQL 只在数据卷第一次初始化、数据目录为空时执行。**已有 NAS 数据卷拉取新镜像后，不会自动重新执行 init SQL。**
+`/docker-entrypoint-initdb.d/` 中的 SQL 只在数据卷第一次初始化、数据目录为空时执行。**已有数据卷拉取新镜像后，不会自动重新执行 init SQL。**
 
-因此，新增插件后，NAS 还需要执行以下步骤：
+因此，新增插件后，还需要执行以下步骤：
 
 1. 确认 Docker Hub 上对应 `pg<major>` 或自定义标签已经构建成功。
-2. 将 NAS `.env` 中的 `IMAGE_TAG` 改为目标标签，然后执行 `docker compose pull && docker compose up -d`。
+2. 将 部署环境 `.env` 中的 `IMAGE_TAG` 改为目标标签，然后执行 `docker compose pull && docker compose up -d`。
 3. 对需要加入的 `shared_preload_libraries`，确认新镜像的实际配置已经生效；必要时检查并更新现有数据目录中的 `postgresql.conf`，然后重启 PostgreSQL。
 4. 在需要使用该扩展的每个数据库中执行 `CREATE EXTENSION`。例如：
 
@@ -414,7 +439,7 @@ docker compose exec db psql -U postgres -d postgres -c "SHOW shared_preload_libr
 
 升级已有扩展版本时，是否需要 `ALTER EXTENSION ... UPDATE` 取决于扩展是否提供升级脚本；新镜像不会自动替你迁移所有扩展对象。
 
-### 9.4 已经运行的 NAS 数据库如何停用/移除插件
+### 9.4 已经运行的 PostgreSQL 数据库如何停用/移除插件
 
 从镜像中移除文件，不等于从现有数据库中卸载扩展。应先在数据库层处理，再发布不包含该插件的新镜像：
 
@@ -436,7 +461,7 @@ docker compose exec db psql -U postgres -d postgres -c "SHOW shared_preload_libr
 
    只有确认依赖对象也应一并删除、且已完成备份后，才考虑 `DROP EXTENSION ... CASCADE`。`CASCADE` 可能连带删除依赖该扩展的对象，不能作为默认操作。
 4. 按 9.2 节从 Dockerfile、`preload.txt`、初始化 SQL 和插件专属配置中移除该插件，然后 push 构建。
-5. NAS 拉取新镜像并重建容器：
+5. 部署环境拉取新镜像并重建容器：
 
    ```bash
    docker compose pull && docker compose up -d
@@ -454,7 +479,7 @@ docker compose exec db psql -U postgres -d postgres -c "SHOW shared_preload_libr
 2. 如果移除的是 `pg_stat_statements`，还要从 `preload.txt` 删除 `pg_stat_statements`。其他 contrib 扩展只有在其文档要求预加载时才需要调整 `preload.txt`。
 3. 提交并 push，触发镜像重建。
 
-如果现有 NAS 数据库已经安装了该扩展，还需要先在每个数据库中检查依赖并执行 `DROP EXTENSION IF EXISTS <extension_name>;`，再部署新配置。与 pglayers 插件不同，移除 contrib 的初始化 SQL 不需要删除 Dockerfile 中的 `FROM` 或 `COPY` 行，因为它本来就不是独立 pglayers 镜像层。
+如果现有 部署环境 数据库已经安装了该扩展，还需要先在每个数据库中检查依赖并执行 `DROP EXTENSION IF EXISTS <extension_name>;`，再部署新配置。与 pglayers 插件不同，移除 contrib 的初始化 SQL 不需要删除 Dockerfile 中的 `FROM` 或 `COPY` 行，因为它本来就不是独立 pglayers 镜像层。
 
 从 `01-contrib.sql` 删除一行只会阻止未来空数据卷初始化时自动创建该扩展，不会从官方 PostgreSQL 镜像中卸载 contrib 文件，也不会自动卸载已有数据库里的扩展对象。
 
