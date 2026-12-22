@@ -124,14 +124,13 @@ jobs:
             exit 1
           fi
 
-          # 从 Dockerfile 外部层 FROM 行解析插件名，Dockerfile 是唯一插件清单。
-          # Docker 不支持在 COPY --from 的镜像引用值中展开 ARG，因此这里用 FROM :${PG_MAJOR}。
-          plugin_refs="$(grep -E '^[[:space:]]*FROM[[:space:]]+ghcr\.io/pglayers/pgx-' Dockerfile | grep -oE 'ghcr\.io/pglayers/pgx-[a-z0-9_+-]+' | sort -u || true)"
-          if [[ -z "${plugin_refs}" ]]; then
-            echo "::error::Dockerfile 中没有找到 pglayers 插件 COPY 行。"
+          # 从 Dockerfile 中 pglayer_<name> stage alias 解析插件清单，避免在工作流维护第二份列表。
+          plugin_stages="$(grep -E '^[[:space:]]*FROM[[:space:]]+\\$\\{[A-Z0-9_]+_IMAGE\\}[[:space:]]+AS[[:space:]]+pglayer_[a-z0-9_+-]+' Dockerfile | sed -E 's/.*AS[[:space:]]+pglayer_([a-z0-9_+-]+).*/\\1/' | sort -u || true)"
+          if [[ -z "${plugin_stages}" ]]; then
+            echo "::error::Dockerfile 中没有找到以 pglayer_<name> 命名的扩展 stage。"
             exit 1
           fi
-          mapfile -t PLUGINS < <(sed 's#^ghcr\.io/pglayers/pgx-##' <<< "${plugin_refs}")
+          mapfile -t PLUGINS <<< "${plugin_stages}"
 
           # Docker Hub 官方 postgres 仓库通过 Registry V2 API 读取全部 tags。
           # 先申请公开仓库 pull token，再访问 registry-1.docker.io，避免 Hub tags API 的匿名 403。
@@ -546,7 +545,6 @@ jobs:
       - plan
       - validate_image
     if: ${{ github.event_name != 'pull_request' && needs.plan.outputs.build_majors != '[]' && needs.validate_image.result == 'success' }}
-    if: ${{ needs.plan.outputs.build_majors != '[]' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
