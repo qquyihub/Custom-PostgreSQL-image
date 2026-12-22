@@ -548,7 +548,12 @@ jobs:
             trivy image --scanners vuln --pkg-types os,library --ignore-unfixed --skip-files /usr/local/bin/gosu --severity HIGH,CRITICAL \
               --exit-code 1 "${image}" 2>&1 | tee "validation-results/trivy-gate-${safe_platform}.txt"
 
+            pgdata="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${image}" | sed -n 's/^PGDATA=//p' | tail -n 1)"
+            [[ -n "${pgdata}" ]] || { echo "::error::镜像没有声明 PGDATA，无法验证持久化目录。"; exit 1; }
+            volume="postgres-audit-${GITHUB_RUN_ID}-${PG_MAJOR}-${safe_platform}"
+            docker volume create "${volume}" >/dev/null
             docker run -d --name "${container}" \
+              --mount "type=volume,src=${volume},dst=${pgdata}" \
               -e POSTGRES_PASSWORD='AuditOnly_ChangeMe_2026' "${image}" >/dev/null
             ready=false
             for attempt in $(seq 1 90); do
@@ -564,18 +569,64 @@ jobs:
               exit 1
             fi
 
+            actual_major="$(docker exec "${container}" psql -U postgres -d postgres -Atqc "SELECT current_setting('server_version_num')::int / 10000;")"
+            [[ "${actual_major}" == "${PG_MAJOR}" ]] || { echo "::error::预期 PostgreSQL ${PG_MAJOR}，实际为 ${actual_major}。"; exit 1; }
+            available_vector="$(docker exec "${container}" psql -U postgres -d postgres -Atqc "SELECT default_version FROM pg_available_extensions WHERE name = 'vector';")"
+            [[ -n "${available_vector}" ]] || { echo "::error::最终镜像未发现 pgvector 扩展控制文件。"; exit 1; }
+
             docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
               -c "SELECT version();" \
+              -c "SELECT name, default_version FROM pg_available_extensions WHERE name = 'vector';" \
               -c "CREATE EXTENSION vector;" \
               -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';" \
               -c "CREATE TABLE vector_audit_test (id bigserial PRIMARY KEY, embedding vector(3));" \
               -c "INSERT INTO vector_audit_test (embedding) VALUES ('[1,2,3]'), ('[2,3,4]'), ('[3,4,5]');" \
               -c "CREATE INDEX vector_audit_hnsw ON vector_audit_test USING hnsw (embedding vector_cosine_ops);" \
               -c "SELECT id, embedding <=> '[1,2,3]' AS cosine_distance FROM vector_audit_test ORDER BY embedding <=> '[1,2,3]' LIMIT 3;" \
+              -c "CREATE TABLE image_stability_probe (id integer PRIMARY KEY, marker text NOT NULL);" \
+              -c "INSERT INTO image_stability_probe VALUES (1, 'volume-data-survives-restart');" \
               | tee "validation-results/runtime-${safe_platform}.txt"
+
+            pgbench -i -s 1 -h 127.0.0.1 -U postgres postgres \
+              2>&1 | tee "validation-results/pgbench-init-${safe_platform}.log"
+            pgbench -c 5 -j 2 -t 50 -P 10 -h 127.0.0.1 -U postgres postgres \
+              2>&1 | tee "validation-results/pgbench-run-${safe_platform}.log"
+
+            for cycle in 1 2; do
+              docker stop --time 30 "${container}" >/dev/null
+              docker start "${container}" >/dev/null
+              ready=false
+              for attempt in $(seq 1 90); do
+                if docker exec "${container}" pg_isready -U postgres -d postgres >/dev/null 2>&1; then
+                  ready=true
+                  break
+                fi
+                sleep 2
+              done
+              [[ "${ready}" == true ]] || { echo "::error::PG${PG_MAJOR} 重启第 ${cycle} 次后未能就绪。"; exit 1; }
+              marker="$(docker exec "${container}" psql -U postgres -d postgres -Atqc "SELECT marker FROM image_stability_probe WHERE id = 1;")"
+              [[ "${marker}" == "volume-data-survives-restart" ]] || { echo "::error::PG${PG_MAJOR} 重启后持久化数据校验失败。"; exit 1; }
+            done
+
+            docker rm -f "${container}" >/dev/null
+            docker run -d --name "${container}" \
+              --mount "type=volume,src=${volume},dst=${pgdata}" \
+              -e POSTGRES_PASSWORD='AuditOnly_ChangeMe_2026' "${image}" >/dev/null
+            ready=false
+            for attempt in $(seq 1 90); do
+              if docker exec "${container}" pg_isready -U postgres -d postgres >/dev/null 2>&1; then
+                ready=true
+                break
+              fi
+              sleep 2
+            done
+            [[ "${ready}" == true ]] || { echo "::error::PG${PG_MAJOR} 使用原数据卷重建容器后未能就绪。"; exit 1; }
+            marker="$(docker exec "${container}" psql -U postgres -d postgres -Atqc "SELECT marker FROM image_stability_probe WHERE id = 1;")"
+            [[ "${marker}" == "volume-data-survives-restart" ]] || { echo "::error::PG${PG_MAJOR} 重建容器后数据卷持久化校验失败。"; exit 1; }
 
             docker logs "${container}" > "validation-results/container-${safe_platform}.log" 2>&1
             docker rm -f "${container}" >/dev/null
+            docker volume rm "${volume}" >/dev/null
           done
 
       - name: 上传构建前验证报告
