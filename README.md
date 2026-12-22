@@ -14,7 +14,7 @@
 
 | 文件或目录 | 用途 |
 |---|---|
-| `Dockerfile` | 声明通过构建参数传入的 digest 固定镜像、pglayers 扩展层及扩展文件布局 |
+| `Dockerfile` | 声明 digest 固定的 PostgreSQL 基础镜像、pglayers 扩展层及扩展文件布局 |
 | `.github/workflows/docker-publish.yml` | 自动发现版本、检查上游 digest、构建并发布镜像 |\n| `.github/workflows/image-audit.yml` | 检查已发布镜像的 digest、软件包、漏洞、SBOM 和运行兼容性 |
 | `.dockerignore` | 控制 Docker 构建上下文 |
 
@@ -195,19 +195,19 @@ Dependabot 每周检查 GitHub Actions 依赖更新，并通过 Pull Request 提
 
 ### 3. 构建依赖固定到镜像 digest
 
-Dockerfile 不再直接使用可变的 `postgres:<major>` 和 `ghcr.io/pglayers/pgx-pgvector:<major>` 标签。
+Dockerfile 不再直接使用可变的 \`postgres:<major>\` 和 \`ghcr.io/pglayers/pgx-pgvector:<major>\` 标签。
 
-构建计划会先解析每个镜像的 manifest 顶层 digest，再将完整的 `镜像名:标签@sha256:...` 引用作为构建参数传入 Dockerfile。这样同一次构建的基础镜像和扩展层不会因为上游标签移动而改变。
+构建计划会先解析每个镜像的 manifest 顶层 digest，再将完整的 \`镜像名:标签@sha256:...\` 引用作为构建参数传入 Dockerfile。这样同一次构建的基础镜像和扩展层不会因为上游标签移动而改变。
 
-`CHECK_BASE_IMAGE=false` 只表示不将 PostgreSQL 基础镜像 digest 变化作为定时构建触发条件；**真正构建时仍然使用本轮解析出的 digest**。
+\`CHECK_BASE_IMAGE=false\` 只表示不将 PostgreSQL 基础镜像 digest 变化作为定时构建触发条件；**真正构建时仍然使用本轮解析出的 digest**。
 
 ### 4. 发布前最终镜像集成测试
 
-在推送 Docker Hub 前，工作流会对 `BUILD_PLATFORMS` 中配置的每个目标架构分别构建最终镜像，并执行：
+在推送 Docker Hub 前，工作流会对 \`BUILD_PLATFORMS\` 中配置的每个目标架构分别构建最终镜像，并执行：
 
 - 临时 PostgreSQL 容器启动与就绪检查。
 - PostgreSQL 实际大版本检查。
-- `CREATE EXTENSION vector` 和扩展版本检查。
+- \`CREATE EXTENSION vector\` 和扩展版本检查。
 - 创建向量表、写入数据、创建 HNSW 索引。
 - 执行向量相似度查询。
 - Trivy HIGH、CRITICAL 漏洞门禁。
@@ -222,10 +222,10 @@ Dockerfile 不再直接使用可变的 `postgres:<major>` 和 `ghcr.io/pglayers/
 - 将 CycloneDX SBOM 作为签名的 attestation 附加到镜像 digest。
 - 保存 SBOM、扫描结果和镜像 digest 报告。
 
-签名不依赖长期保存的私钥；工作流需要 GitHub Actions 的 `id-token: write` 权限。若要在本地验证，请先安装 Cosign，并将下列示例中的镜像名称和 digest 替换为实际值：
+签名不依赖长期保存的私钥；工作流需要 GitHub Actions 的 \`id-token: write\` 权限。若要在本地验证，请先安装 Cosign，并将下列示例中的镜像名称和 digest 替换为实际值：
 
-```bash
-cosign verify \
+\`\`\`bash
+cosign verify \\
   --certificate-identity-regexp '^https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@refs/heads/main
 
 仓库新增 `PostgreSQL Image Audit` 工作流，用于检查**已经推送到 Docker Hub 的镜像实物**，不只检查 Dockerfile 或上游扩展层。
@@ -336,12 +336,12 @@ docker pull <DOCKERHUB_USERNAME>/<IMAGE_NAME>:pg19
 ```
 
 将占位符替换为实际 Docker Hub 命名空间和镜像仓库名。容器启动、数据库运行参数、数据持久化及数据迁移由镜像使用方根据自己的运行环境单独管理，不属于本仓库的构建流程。
- \
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+ \\
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \\
   <DOCKERHUB_USERNAME>/<IMAGE_NAME>@sha256:<镜像摘要>
 
-cosign verify-attestation \
-  --type cyclonedx \
+cosign verify-attestation \\
+  --type cyclonedx \\
   --certificate-identity-regexp '^https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@refs/heads/main
 
 仓库新增 `PostgreSQL Image Audit` 工作流，用于检查**已经推送到 Docker Hub 的镜像实物**，不只检查 Dockerfile 或上游扩展层。
@@ -452,12 +452,12 @@ docker pull <DOCKERHUB_USERNAME>/<IMAGE_NAME>:pg19
 ```
 
 将占位符替换为实际 Docker Hub 命名空间和镜像仓库名。容器启动、数据库运行参数、数据持久化及数据迁移由镜像使用方根据自己的运行环境单独管理，不属于本仓库的构建流程。
- \
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+ \\
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \\
   <DOCKERHUB_USERNAME>/<IMAGE_NAME>@sha256:<镜像摘要>
-```
+\`\`\`
 
-注意：签名绑定的是不可变镜像 digest，不是可变的 `pg18` 标签。镜像更新后应使用新 digest 验证。
+注意：签名绑定的是不可变镜像 digest，不是可变的 \`pg18\` 标签。镜像更新后应使用新 digest 验证。
 
 ## 已发布镜像检查
 
