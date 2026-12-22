@@ -7,16 +7,15 @@
 1. 阅读 README 和本文件。
 2. 检查工作区状态，不覆盖已有修改。
 3. 涉及工作流时阅读完整 workflow。
-4. 涉及扩展时检查 Dockerfile、preload.txt 和 init SQL。
+4. 涉及扩展时检查 Dockerfile 及 pglayers 对应版本和架构支持情况。
 5. 以 Dockerfile 为扩展层清单的唯一来源。
 
 ## 2. 扩展清单与布局
 
 - Dockerfile 中的 pglayers 外部 FROM 是第三方扩展层清单的唯一来源。
 - 新增或移除插件时同步维护对应的 COPY stage。
-- 区分 pglayers 镜像名、SQL 扩展名和 shared_preload_libraries 动态库名。
-- preload.txt 是 shared_preload_libraries 的唯一维护入口；只添加明确要求预加载的库。
-- init SQL 由 PostgreSQL 官方入口脚本在空数据目录首次初始化时执行；已有数据不会因更新镜像而自动重放。
+- 区分 pglayers 镜像名与 SQL 扩展名。
+- 本仓库只安装扩展文件，不自动配置预加载库，也不自动执行 `CREATE EXTENSION`；由具体应用按需启用。
 - PG17 及以前与 PG18+ 的扩展文件布局不同，修改时必须同时保持两种布局兼容。
 
 ## 3. GitHub Actions 约束
