@@ -177,56 +177,32 @@ DROP TABLE IF EXISTS vector_test;
 
 ## 供应链安全与构建防护
 
-仓库的构建和发布流程对以下风险增加了防护：
+### GitHub Actions 固定版本
 
-### 1. GitHub Actions 固定到完整提交 SHA
+所有外部 Actions 均固定到完整 40 位提交 SHA，并保留上游版本注释。Dependabot 每周检查 GitHub Actions 更新，通过 Pull Request 提交升级，不会绕过审查直接修改工作流。
 
-所有第三方 Actions 均使用完整 40 位提交 SHA，而不是可变的主版本标签。每个引用保留对应的上游版本注释，方便审查和 Dependabot 更新。
+### 最终镜像漏洞扫描
 
-Dependabot 每周检查 GitHub Actions 依赖更新，并通过 Pull Request 提交更新；不会在没有审查的情况下自动改变工作流依赖。
+发布前对每个目标架构构建的最终镜像执行 Trivy HIGH、CRITICAL 漏洞扫描；推送后再按不可变 digest 对最终镜像复查。发现 HIGH 或 CRITICAL 漏洞时门禁失败，报告作为 Actions artifact 保存。
 
-### 2. 对最终镜像执行漏洞扫描
+### 上游镜像 digest 固定
 
-每个待发布版本先在构建验证阶段扫描，再在镜像推送后按最终镜像 digest 复查。扫描器使用固定版本并校验下载校验和。
+Dockerfile 不再直接引用可变的 postgres:<major> 或 ghcr.io/pglayers/pgx-pgvector:<major> 标签。构建计划先解析基础镜像和 pgvector 扩展层的 manifest digest，再把完整的 镜像名:标签@sha256:... 引用作为构建参数传入 Dockerfile。
 
-- 检查范围：HIGH、CRITICAL 漏洞。
-- 发现 HIGH 或 CRITICAL 漏洞时，构建前验证或最终镜像复查失败。
-- 扫描结果和详细报告会作为 Actions artifact 保存。
+CHECK_BASE_IMAGE=false 仅表示不把基础镜像 digest 变化作为定时构建触发条件；实际构建仍使用本轮解析出的 digest。
 
-### 3. 构建依赖固定到镜像 digest
+### 发布前集成测试
 
-Dockerfile 不再直接使用可变的 \`postgres:<major>\` 和 \`ghcr.io/pglayers/pgx-pgvector:<major>\` 标签。
+工作流会对 BUILD_PLATFORMS 中的每个目标架构分别构建最终镜像，启动临时 PostgreSQL，检查数据库就绪状态和实际大版本，执行 CREATE EXTENSION vector、向量写入与相似度查询，并创建 HNSW 索引。任一架构构建、漏洞扫描或数据库测试失败，该版本不会推送到 Docker Hub。
 
-构建计划会先解析每个镜像的 manifest 顶层 digest，再将完整的 \`镜像名:标签@sha256:...\` 引用作为构建参数传入 Dockerfile。这样同一次构建的基础镜像和扩展层不会因为上游标签移动而改变。
+### SBOM、构建证明与签名
 
-\`CHECK_BASE_IMAGE=false\` 只表示不将 PostgreSQL 基础镜像 digest 变化作为定时构建触发条件；**真正构建时仍然使用本轮解析出的 digest**。
+BuildKit 发布时生成 SBOM 和 provenance 证明。推送后再生成 CycloneDX SBOM，并通过 GitHub OIDC / Sigstore Cosign 对最终镜像 digest 进行 keyless 签名，同时将 CycloneDX SBOM 作为 attestation 附加到同一 digest。工作流使用 id-token: write 权限，不需要长期保存签名私钥。
 
-### 4. 发布前最终镜像集成测试
+本地验证示例（先安装 Cosign，并替换镜像名称和 digest）：
 
-在推送 Docker Hub 前，工作流会对 \`BUILD_PLATFORMS\` 中配置的每个目标架构分别构建最终镜像，并执行：
-
-- 临时 PostgreSQL 容器启动与就绪检查。
-- PostgreSQL 实际大版本检查。
-- \`CREATE EXTENSION vector\` 和扩展版本检查。
-- 创建向量表、写入数据、创建 HNSW 索引。
-- 执行向量相似度查询。
-- Trivy HIGH、CRITICAL 漏洞门禁。
-
-任一目标架构构建失败、漏洞门禁未通过或数据库集成测试失败，该版本不会进入后续推送步骤。
-
-### 5. 镜像 SBOM、构建证明与签名
-
-发布时 BuildKit 同时生成 SBOM 和最大模式 provenance 证明。镜像推送后，工作流按最终 digest 重新生成 CycloneDX SBOM，并使用 GitHub OIDC / Sigstore Cosign：
-
-- 对最终镜像 digest 进行 keyless 签名。
-- 将 CycloneDX SBOM 作为签名的 attestation 附加到镜像 digest。
-- 保存 SBOM、扫描结果和镜像 digest 报告。
-
-签名不依赖长期保存的私钥；工作流需要 GitHub Actions 的 \`id-token: write\` 权限。若要在本地验证，请先安装 Cosign，并将下列示例中的镜像名称和 digest 替换为实际值：
-
-\`\`\`bash
-cosign verify \\
-  --certificate-identity-regexp '^https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@refs/heads/main
+```bash
+cosign verify --certificate-identity-regexp '^https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@refs/heads/main
 
 仓库新增 `PostgreSQL Image Audit` 工作流，用于检查**已经推送到 Docker Hub 的镜像实物**，不只检查 Dockerfile 或上游扩展层。
 
@@ -258,7 +234,7 @@ cosign verify \\
 3. 在运行记录页面的 **Artifacts** 区域下载 `postgres-image-audit` 开头的检查报告。
 4. 报告包含镜像 manifest、digest、镜像配置、软件包清单、扩展文件、Trivy 扫描结果、CycloneDX SBOM、数据库启动日志和 pgvector 实际运行测试结果。
 
-检查报告保留 30 天。该工作流扫描的是已发布镜像；发现 HIGH 或 CRITICAL 漏洞时审计工作流会失败。构建发布流程另有发布前漏洞门禁和逐架构集成测试。
+检查报告保留 30 天。该工作流扫描已发布镜像；发现 HIGH 或 CRITICAL 漏洞时审计工作流会失败。构建发布流程另有发布前漏洞门禁和逐架构集成测试。
 
 ### 当前扩展范围说明
 
@@ -336,13 +312,9 @@ docker pull <DOCKERHUB_USERNAME>/<IMAGE_NAME>:pg19
 ```
 
 将占位符替换为实际 Docker Hub 命名空间和镜像仓库名。容器启动、数据库运行参数、数据持久化及数据迁移由镜像使用方根据自己的运行环境单独管理，不属于本仓库的构建流程。
- \\
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \\
-  <DOCKERHUB_USERNAME>/<IMAGE_NAME>@sha256:<镜像摘要>
+ --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' <DOCKERHUB_USERNAME>/<IMAGE_NAME>@sha256:<镜像摘要>
 
-cosign verify-attestation \\
-  --type cyclonedx \\
-  --certificate-identity-regexp '^https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@refs/heads/main
+cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@refs/heads/main
 
 仓库新增 `PostgreSQL Image Audit` 工作流，用于检查**已经推送到 Docker Hub 的镜像实物**，不只检查 Dockerfile 或上游扩展层。
 
@@ -452,13 +424,10 @@ docker pull <DOCKERHUB_USERNAME>/<IMAGE_NAME>:pg19
 ```
 
 将占位符替换为实际 Docker Hub 命名空间和镜像仓库名。容器启动、数据库运行参数、数据持久化及数据迁移由镜像使用方根据自己的运行环境单独管理，不属于本仓库的构建流程。
- \\
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \\
-  <DOCKERHUB_USERNAME>/<IMAGE_NAME>@sha256:<镜像摘要>
-\`\`\`
+ --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' <DOCKERHUB_USERNAME>/<IMAGE_NAME>@sha256:<镜像摘要>
+```
 
-注意：签名绑定的是不可变镜像 digest，不是可变的 \`pg18\` 标签。镜像更新后应使用新 digest 验证。
-
+签名绑定不可变 digest，而不是可变的 pg18 标签。镜像更新后应使用新 digest 验证。
 ## 已发布镜像检查
 
 仓库新增 `PostgreSQL Image Audit` 工作流，用于检查**已经推送到 Docker Hub 的镜像实物**，不只检查 Dockerfile 或上游扩展层。
