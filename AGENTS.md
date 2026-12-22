@@ -6,14 +6,14 @@
 
 ## 1. 项目目标与职责边界
 
-本项目构建一套个人 NAS 使用的 PostgreSQL 自定义 Docker 镜像流水线：
+本项目构建一套个人服务器环境使用的 PostgreSQL 自定义 Docker 镜像流水线：
 
 1. GitHub 仓库保存 Dockerfile、扩展配置、初始化 SQL 和 GitHub Actions 工作流。
 2. GitHub Actions 动态发现官方 PostgreSQL GA 大版本，检测官方基础镜像与 pglayers 扩展层的 digest，并构建镜像。
 3. 构建完成后推送到 Docker Hub。
-4. NAS **只拉取已构建并推送的镜像**，再通过 Docker Compose 启动 PostgreSQL。
+4. 部署环境 **只拉取已构建并推送的镜像**，再通过 Docker Compose 启动 PostgreSQL。
 
-NAS 不承担 Docker 镜像构建、扩展编译或插件安装工作。除非用户明确要求修改架构，否则不要把构建步骤迁移到 NAS。
+部署环境 不承担 Docker 镜像构建、扩展编译或插件安装工作。除非用户明确要求修改架构，否则不要把构建步骤迁移到 部署环境。
 
 当前目标架构为 `linux/amd64`。不要擅自增加 arm64、多架构发布、其他镜像仓库或新的部署平台。
 
@@ -26,8 +26,8 @@ NAS 不承担 Docker 镜像构建、扩展编译或插件安装工作。除非�
 | `init/01-contrib.sql` | 新建空数据目录时自动创建的 PostgreSQL contrib 扩展 |
 | `init/01-extensions.sql` | 新建空数据目录时自动创建的第三方扩展 |
 | `.github/workflows/docker-publish.yml` | 版本发现、digest 检测、构建矩阵、标签发布、基线晋升与快照清理的自动化定义 |
-| `.env.example` | NAS Compose 环境变量模板；不得放真实密码或 Token |
-| `docker-compose.yml` | NAS 运行已发布镜像；不得在这里加入 build 指令 |
+| `.env.example` | 部署环境 Compose 环境变量模板；不得放真实密码或 Token |
+| `docker-compose.yml` | 部署环境 运行已发布镜像；不得在这里加入 build 指令 |
 | `docker-compose.migrate.yml` | 大版本逻辑迁移时临时覆盖初始化目录 |
 | `README.md` | 面向仓库使用者的部署、运维、插件管理和迁移说明 |
 | `AGENTS.md` | 所有 AI Agent 必须遵守的通用工程约束 |
@@ -99,7 +99,7 @@ COPY --from=pglayer_example / /tmp/pglayers/example/
 - `init/01-contrib.sql` 和 `init/01-extensions.sql` 由官方 entrypoint 在**空数据目录首次初始化时**执行。
 - `CREATE EXTENSION` 是按数据库执行的；初始化脚本所在数据库之外的业务数据库，需要分别执行对应 SQL。
 - 已有数据卷不会因为新镜像包含更新后的 `init/` 文件而重新执行初始化脚本。
-- `postgresql.conf.sample` 的变化不会自动覆盖已有数据目录中已生成的 `postgresql.conf`。为已有 NAS 数据卷新增 preload 或 PG18+ 扩展搜索路径时，必须检查并更新实际生效配置，再按需重启。
+- `postgresql.conf.sample` 的变化不会自动覆盖已有数据目录中已生成的 `postgresql.conf`。为已有 部署环境 数据卷新增 preload 或 PG18+ 扩展搜索路径时，必须检查并更新实际生效配置，再按需重启。
 - `pg_cron` 专用配置只能在仍保留 pg_cron 插件时保留；移除 pg_cron 时同步检查 `cron.database_name`、`cron.host` 等专属设置。
 
 ## 6. GitHub Actions 工作流不变量
@@ -124,7 +124,7 @@ COPY --from=pglayer_example / /tmp/pglayers/example/
 
 ### 6.3 日期与标签
 
-- `IMAGE_NAME` 在 workflow 顶部统一配置；NAS `.env` 中必须与它一致。
+- `IMAGE_NAME` 在 workflow 顶部统一配置；部署环境 `.env` 中必须与它一致。
 - 禁止 `latest` 和裸数字标签。
 - 标准滚动标签：`pg<major>`，成功构建可覆盖，cleanup 永远不得删除。
 - 日期快照标签：`pg<major>-YYYYMMDD`；日期必须由 plan job 使用 `TZ=Asia/Shanghai date +%Y%m%d` 生成一次，再作为 output 传给所有矩阵分支。
@@ -153,14 +153,14 @@ COPY --from=pglayer_example / /tmp/pglayers/example/
 - 自定义标签不属于快照保留范围，不得将它们误识别为日期快照或滚动标签。
 - 单个标签删除失败只告警并继续；不能因此停止其他标签的清理。
 
-## 7. NAS 运行与数据安全约束
+## 7. 部署环境 运行与数据安全约束
 
-- `docker-compose.yml` 只能引用已发布镜像，例如 `${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}`；NAS 操作是 `docker compose pull` 和 `docker compose up -d`，不要要求 NAS 执行 `docker build`。
+- `docker-compose.yml` 只能引用已发布镜像，例如 `${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}`；部署环境 操作是 `docker compose pull` 和 `docker compose up -d`，不要要求 部署环境 执行 `docker build`。
 - 数据必须使用持久化 named volume 或用户明确配置的持久化挂载。
 - 同一 PostgreSQL 大版本的小版本/扩展镜像更新通常沿用原数据卷；不得建议用 `docker compose down -v` 作为日常更新方式。
 - PG18+ 官方镜像使用 `/var/lib/postgresql` 作为卷挂载根路径；PG17 及以前使用 `/var/lib/postgresql/data`。修改 `PGDATA_MOUNT` 时必须与目标大版本匹配。
 - `.env`、备份 SQL、digest 暂存文件和凭据不得提交 Git。
-- 默认数据库端口只绑定本机地址；如果用户要求 LAN 访问，应提醒设置 NAS LAN IP 和防火墙，不要默认公开暴露到公网。
+- 默认数据库端口只绑定本机地址；如果用户要求 LAN 访问，应提醒设置 部署环境 LAN IP 和防火墙，不要默认公开暴露到公网。
 - 镜像快照不是数据库备份。镜像回滚不恢复数据库内容，也不能保证已经执行扩展数据迁移的库可以安全回退。
 - PostgreSQL 大版本不能直接复用旧大版本数据卷。按 README 的备份、独立新卷、逻辑恢复、验证流程迁移；迁移失败时保留旧数据卷。
 - 对 `DROP EXTENSION ... CASCADE`、删除 Docker volume、清理备份等破坏性操作，必须明确说明影响并要求用户确认，不得擅自执行。
@@ -169,7 +169,7 @@ COPY --from=pglayer_example / /tmp/pglayers/example/
 
 1. 先检查 `git status --short`，不得覆盖或丢弃用户已有未提交修改。
 2. 阅读本文件、`README.md`、目标实现文件；修改 workflow 时必须阅读完整 workflow，不要只看片段。
-3. 先确认变更影响的链路：Dockerfile、插件清单解析、digest 检测、build matrix、标签、cleanup、NAS 配置、README。
+3. 先确认变更影响的链路：Dockerfile、插件清单解析、digest 检测、build matrix、标签、cleanup、部署环境 配置、README。
 4. 保持最小改动，不要为了局部需求重写整个 workflow 或改变标签契约。
 5. 新增/删除插件时同步更新 Dockerfile、`preload.txt`（仅在需要 preload 时）、相应 init SQL、插件专属配置和 README。
 6. 修改工作流时，确保所有 `GITHUB_OUTPUT` / `GITHUB_ENV` 的值正确转义，外部输入通过 `env` 传递，不直接拼接进 shell 源代码；使用 `set -Eeuo pipefail` 并处理分页/API 失败。
@@ -214,4 +214,4 @@ docker buildx build --platform linux/amd64 --build-arg PG_MAJOR=19 --progress=pl
 
 ### 最终汇报
 
-说明：修改了哪些文件、行为变化、实际执行过的验证、未执行的端到端步骤，以及用户后续需要完成的 GitHub/NAS 操作。
+说明：修改了哪些文件、行为变化、实际执行过的验证、未执行的端到端步骤，以及用户后续需要完成的 GitHub/部署环境 操作。
