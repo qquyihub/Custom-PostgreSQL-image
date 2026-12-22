@@ -69,12 +69,8 @@ jobs:
             fi
             printf '%s\n' "${REQUESTED_TAG}" > discovery-results/published-tags.txt
           else
-            auth_json="$(jq -nc --arg identifier "${DOCKERHUB_USERNAME}" --arg secret "${DOCKERHUB_TOKEN}" '{identifier:$identifier,secret:$secret}')"
-            hub_token="$(curl --retry 3 --retry-all-errors --retry-delay 2 -fsSL \
-              -H 'Content-Type: application/json' -X POST --data "${auth_json}" \
-              https://hub.docker.com/v2/auth/token | jq -er '.access_token')"
-
             registry_token="$(curl --retry 3 --retry-all-errors --retry-delay 2 -fsSL \
+              --user "${DOCKERHUB_USERNAME}:${DOCKERHUB_TOKEN}" \
               "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${DOCKERHUB_USERNAME}/${IMAGE_NAME}:pull" \
               | jq -er '.token // .access_token')"
             next_url="https://registry-1.docker.io/v2/${DOCKERHUB_USERNAME}/${IMAGE_NAME}/tags/list?n=100"
@@ -102,7 +98,7 @@ jobs:
             done
 
             # 令牌只用于读取 Docker Hub/Registry，不写入 artifact 或 job summary。
-            unset hub_token registry_token
+            unset registry_token
           fi
 
           mapfile -t tags < <(LC_ALL=C sort -u discovery-results/published-tags.txt | sed '/^$/d')
@@ -316,7 +312,7 @@ jobs:
             | tee audit-results/pgvector-runtime-test.txt
 
           result_count="$(docker exec "${container}" psql -U postgres -d postgres -Atqc \
-            "SELECT count(*) FROM vector_audit_test ORDER BY embedding <=> '[1,2,3]' LIMIT 3;")"
+            "SELECT count(*) FROM (SELECT id FROM vector_audit_test ORDER BY embedding <=> '[1,2,3]' LIMIT 3) AS nearest;")"
           [[ "${result_count}" == "3" ]] || { echo "::error::pgvector 相似度查询结果数量不正确。"; exit 1; }
 
           docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
