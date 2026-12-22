@@ -151,7 +151,7 @@ DROP TABLE IF EXISTS vector_test;
 
 ### 3. 手动运行参数
 
-在 GitHub Actions 页面选择 **PostgreSQL Image** 工作流并点击 **Run workflow**，可填写：
+在 GitHub Actions 页面选择 **PostgreSQL Image** 工作流并点击 **Run workflow**，请从 `main` 分支启动发布，再填写：
 
 | 输入 | 默认值 | 作用 |
 |---|---|---|
