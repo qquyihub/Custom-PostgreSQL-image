@@ -232,7 +232,7 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https
 | 软件包 | Debian 软件包名称和版本清单 |
 | 扩展文件 | 检查 `vector.control`、`vector.so`、PostGIS 控制文件及动态库是否存在 |
 | 漏洞与敏感信息 | 使用 Trivy 检查 HIGH、CRITICAL 漏洞和镜像中的敏感信息 |
-| SBOM | 生成 CycloneDX 格式的软件物料清单 |
+| SBOM 与签名 | 生成 CycloneDX 软件物料清单，并验证镜像 Cosign 签名和 SBOM attestation |
 | 实际运行 | 启动一次性 PostgreSQL 容器，检查数据库就绪状态，创建 pgvector 扩展、执行向量查询并创建 HNSW 索引 |
 
 ### 查看检查报告
@@ -240,7 +240,7 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https
 1. 打开 GitHub 仓库的 **Actions** 页面。
 2. 进入 **PostgreSQL Image Audit** 工作流，选择对应运行记录。
 3. 在运行记录页面的 **Artifacts** 区域下载 `postgres-image-audit` 开头的检查报告。
-4. 报告包含镜像 manifest、digest、镜像配置、软件包清单、扩展文件、Trivy 扫描结果、CycloneDX SBOM、数据库启动日志和 pgvector 实际运行测试结果。
+4. 报告包含镜像 manifest、digest、镜像配置、软件包清单、扩展文件、Trivy 扫描结果、CycloneDX SBOM、Cosign 签名与 attestation 验证结果、数据库启动日志和 pgvector 实际运行测试结果。
 
 检查报告保留 30 天。该工作流扫描已发布镜像；发现 HIGH 或 CRITICAL 漏洞时审计工作流会失败。构建发布流程另有发布前漏洞门禁和逐架构集成测试。
 
