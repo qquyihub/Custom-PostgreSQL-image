@@ -9,7 +9,7 @@
 1. 阅读 `AGENTS.md`，遵守其中全部工程不变量。
 2. 阅读 `README.md`，理解用户可见的实际部署与运维方式。
 3. 检查 `git status --short` 和 `git diff`，确认用户已有未提交修改；不要覆盖、重置或清理用户工作区。
-4. 根据任务阅读对应实现文件。涉及 GitHub Actions 时阅读完整 `.github/workflows/docker-publish.yml`；涉及扩展时同时阅读 `Dockerfile`、`preload.txt` 和两个 `init/*.sql`；涉及 部署环境 时阅读两个 Compose 文件和 `.env.example`。
+4. 根据任务阅读对应实现文件。涉及 GitHub Actions 时阅读完整 `.github/workflows/docker-publish.yml`；涉及扩展时同时阅读 `Dockerfile`、`preload.txt` 和两个 `init/*.sql`；涉及部署配置时阅读两个 Compose 文件和 `.env.example`。
 5. 如果 README 与实现不一致，以可验证的当前实现为起点，修复时同步更新说明；不要只改文档掩盖实现缺陷。
 
 ## 2. 本项目的事实来源顺序
@@ -18,7 +18,7 @@
 
 - **工程约束和安全边界**：`AGENTS.md`。
 - **当前真实构建行为**：`Dockerfile` 与 `.github/workflows/docker-publish.yml`。
-- **当前真实 部署环境 运行行为**：`docker-compose.yml`、`docker-compose.migrate.yml`、`.env.example`。
+- **当前真实运行行为**：`docker-compose.yml`、`docker-compose.migrate.yml`、`.env.example`。
 - **面向操作者的流程说明**：`README.md`。
 - **Claude Code 的执行方式**：本文件。
 
@@ -33,9 +33,9 @@
 | 调整官方 contrib 扩展 | `init/01-contrib.sql` | `preload.txt`（仅必要时）、README |
 | 修改版本发现/手动选版本 | workflow 的 `workflow_dispatch` 和 plan | README 的输入说明、动态矩阵 |
 | 修改 digest 检测 | workflow 的 plan | cache 基线晋升、运行摘要、README |
-| 修改标签/自定义 tag | workflow 的 metadata 与 plan | snapshot 不覆盖、cleanup、README、部署环境 `IMAGE_TAG` 用法 |
+| 修改标签/自定义 tag | workflow 的 metadata 与 plan | snapshot 不覆盖、cleanup、README、部署配置 `IMAGE_TAG` 用法 |
 | 修改快照保留 | workflow 的 cleanup | 活跃/退休 major、滚动标签保护、README |
-| 修改 部署环境 运行方式 | 两个 Compose 文件和 `.env.example` | PG17/PG18+ 挂载路径、README |
+| 修改部署运行方式 | 两个 Compose 文件和 `.env.example` | PG17/PG18+ 挂载路径、README |
 | 修改大版本迁移 | migrate Compose 和 README | 新旧数据卷隔离、备份和初始化屏蔽 |
 | 纯文档更新 | README / AGENTS / CLAUDE | 确认 workflow 的 push `paths` 不会因文档更新触发构建 |
 
@@ -74,7 +74,7 @@
 
 工作流脚本中优先使用严格 shell 模式。外部输入经 `env` 注入再校验；不要把用户输入直接拼接到 `run:` 脚本正文或表达式生成的 shell 代码中。
 
-## 6. 部署环境 与 PostgreSQL 数据安全
+## 6. 部署与 PostgreSQL 数据安全
 
 - 部署环境 只拉取 Docker Hub 已发布镜像，不在 部署环境 上构建。
 - 同一 PostgreSQL major 更新镜像时沿用该 major 的数据卷；不要把 `down -v` 当作升级步骤。
