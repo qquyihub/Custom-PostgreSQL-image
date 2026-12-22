@@ -191,7 +191,7 @@ jobs:
               echo "::error::Dockerfile 缺少全局 ARG ${image_arg}。"
               exit 1
             }
-            grep -Fq "FROM ${${image_arg}} AS pglayer_${plugin}" Dockerfile || {
+            grep -Fq "FROM \${${image_arg}} AS pglayer_${plugin}" Dockerfile || {
               echo "::error::Dockerfile 缺少使用 ${image_arg} 的 pglayer_${plugin} FROM stage。"
               exit 1
             }
