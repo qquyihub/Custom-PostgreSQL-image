@@ -188,7 +188,7 @@ DROP TABLE IF EXISTS vector_test;
 
 ### 上游镜像 digest 固定
 
-Dockerfile 不再直接引用可变的 postgres:<major> 或 ghcr.io/pglayers/pgx-pgvector:<major> 标签。构建计划先解析基础镜像和 pgvector 扩展层的 manifest digest，再把完整的 镜像名:标签@sha256:... 引用作为构建参数传入 Dockerfile。
+Dockerfile 不再直接引用可变的 postgres:<major> 或 ghcr.io/pglayers/pgx-pgvector:<major> 标签。构建计划先解析基础镜像和 pgvector 扩展层的 manifest digest，再把完整的 镜像名:标签@sha256:... 引用作为构建参数传入 Dockerfile。构建计划也会解析 moby/buildkit:buildx-stable-1 的顶层 digest，并让该次工作流的所有构建 job 共用这一固定 digest；Buildx CLI 固定为 v0.39.1。
 
 CHECK_BASE_IMAGE=false 仅表示不把基础镜像 digest 变化作为定时构建触发条件；实际构建仍使用本轮解析出的 digest。
 
