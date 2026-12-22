@@ -55,8 +55,8 @@ cp .env.example .env
 
 | 变量 | 模板值 | 未配置时默认值 | 作用 |
 |---|---|---|---|
-| `DOCKERHUB_USERNAME` | 空，需填写 | 无，必填 | Docker Hub 命名空间；必须与 GitHub Actions Secret 配置一致 |
-| `IMAGE_NAME` | `uyihub-postgis` | `uyihub-postgis` | Docker Hub 镜像仓库名称；如修改，也要同步 GitHub Actions Variable |
+| `DOCKERHUB_USERNAME` | 空，需填写 | 无，必填 | Docker Hub 命名空间；填写与 Repository secrets 中相同的值 |
+| `IMAGE_NAME` | 空，需填写 | 无，必填 | Docker Hub 镜像仓库名称；填写与 Repository variables 中相同的值 |
 | `PG_MAJOR` | `19` | 仅用于记录和运维核对 | 当前运行的 PostgreSQL 大版本，不会改变已发布镜像内容 |
 | `IMAGE_TAG` | `pg19` | `pg19` | 要拉取的镜像标签；可使用滚动标签、日期快照或手动发布的自定义标签 |
 | `CONTAINER_NAME` | `postgres` | `postgres` | Compose 创建的容器名称 |
@@ -74,30 +74,37 @@ cp .env.example .env
 
 `POSTGRES_DB` 会同时传给容器环境变量，并通过 PostgreSQL 启动参数设置 `cron.database_name`。修改默认数据库时，不需要再单独维护 pg_cron 数据库名。
 
-### GitHub Actions Variables
+### GitHub Actions Repository variables
 
-在仓库的 `Settings → Secrets and variables → Actions → Variables` 中可选配置以下变量。不设置时使用表中默认值。
+进入仓库的 `Settings → Secrets and variables → Actions → Variables`，在 **Repository variables** 中添加以下变量。镜像仓库名称为必填项，其余策略变量可不设置，未设置时使用表中默认值。
 
-| Variable | 默认值 | 作用 |
+| Variable | 是否必填 | 默认值 | 作用 |
+|---|---|---|---|
+| `IMAGE_NAME` | 是 | 无 | Docker Hub 镜像仓库名称；必须与部署端 `.env` 中的值一致 |
+| `KEEP_MAJORS` | 否 | `3` | 自动滚动构建和管理的最新 PostgreSQL 官方 GA 大版本数量 |
+| `KEEP_SNAPSHOTS` | 否 | `5` | 每个活跃大版本保留的最新日期快照数量 |
+| `CHECK_BASE_IMAGE` | 否 | `true` | 是否将官方基础镜像 digest 纳入上游变化检测 |
+| `DELETE_RETIRED_MAJORS` | 否 | `true` | 是否删除已退出自动滚动范围的大版本日期快照；滚动标签不会删除 |
+| `SNAPSHOT_TIMEZONE` | 否 | `Asia/Shanghai` | 生成日期快照标签时使用的时区 |
+| `BUILD_PLATFORMS` | 否 | `linux/amd64` | Buildx 构建和发布的目标平台，多个平台按 Docker Buildx 格式填写 |
+
+### GitHub Actions Repository secrets
+
+进入仓库的 `Settings → Secrets and variables → Actions → Secrets`，在 **Repository secrets** 中添加以下凭据：
+
+| Secret | 是否必填 | 填写内容 |
 |---|---|---|
-| `IMAGE_NAME` | `uyihub-postgis` | Docker Hub 镜像仓库名；需与部署端 `.env` 的 `IMAGE_NAME` 一致 |
-| `KEEP_MAJORS` | `3` | 自动滚动构建和管理的最新 PostgreSQL 官方 GA 大版本数量 |
-| `KEEP_SNAPSHOTS` | `5` | 每个活跃大版本保留的最新日期快照数量 |
-| `CHECK_BASE_IMAGE` | `true` | 是否将官方 `postgres:<major>` digest 纳入上游变化检测 |
-| `DELETE_RETIRED_MAJORS` | `true` | 是否删除已退出自动滚动范围的大版本日期快照；滚动标签不会删除 |
-| `SNAPSHOT_TIMEZONE` | `Asia/Shanghai` | 生成日期快照标签时使用的时区 |
-| `BUILD_PLATFORMS` | `linux/amd64` | Buildx 构建和发布的目标平台，多个平台按 Docker Buildx 格式填写 |
+| `DOCKERHUB_USERNAME` | 是 | Docker Hub 登录用户名，同时作为镜像命名空间 |
+| `DOCKERHUB_TOKEN` | 是 | 在 Docker Hub 创建的访问令牌；建议使用具备所需读写权限的访问令牌 |
 
-### GitHub Actions Secrets
+工作流会使用这两个 Secret 完成登录、查询标签和清理过期快照。不要将凭据写入 README、工作流文件、`.env.example` 或 Git 提交记录。
 
-在仓库的 `Settings → Secrets and variables → Actions → Secrets` 中配置：
+**配置对应关系：**
 
-| Secret | 作用 |
-|---|---|
-| `DOCKERHUB_USERNAME` | Docker Hub 登录用户名或命名空间，必须与镜像所属账号一致 |
-| `DOCKERHUB_TOKEN` | Docker Hub 访问令牌，用于登录、查询标签和清理过期快照 |
-
-不要将令牌、密码或其他凭据写入工作流文件、README、镜像构建参数或提交记录。
+- `DOCKERHUB_USERNAME`：在 Repository secrets 中设置；部署机器的本地 `.env` 也需要填写同一命名空间。
+- `DOCKERHUB_TOKEN`：只放在 Repository secrets 中，不需要写入部署机器的 `.env`。
+- `IMAGE_NAME`：在 Repository variables 中设置；部署机器的本地 `.env` 需要填写同一个镜像仓库名称。
+- GitHub Actions 的 Repository secrets 和 Repository variables 不会自动传递到部署机器，部署时仍需在本地 `.env` 中配置对应值。
 
 ### 手动工作流输入
 
