@@ -1,0 +1,190 @@
+name: PostgreSQL Image Audit
+
+on:
+  # 每天检查已发布的 PG18 镜像；检查结果和 SBOM 保存为 Actions artifact。
+  schedule:
+    - cron: "17 4 * * *"
+
+  # 镜像发布工作流完成后，对发布后的滚动标签再次执行实物检查。
+  workflow_run:
+    workflows:
+      - PostgreSQL Image
+    types:
+      - completed
+    branches:
+      - main
+
+  # 支持手动指定需要检查的滚动标签，例如 pg18。
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Docker Hub 镜像标签，例如 pg18"
+        required: true
+        default: "pg18"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-image-audit-${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || 'pg18' }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: 检查已发布镜像
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+      IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || 'pg18' }}
+
+    steps:
+      - name: 校验镜像配置
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ -n "${DOCKERHUB_USERNAME}" ]] || { echo "::error::缺少 Repository secret：DOCKERHUB_USERNAME"; exit 1; }
+          [[ -n "${IMAGE_NAME}" ]] || { echo "::error::缺少 Repository variable：IMAGE_NAME"; exit 1; }
+          [[ "${IMAGE_TAG}" =~ ^pg[0-9]+$ ]] || { echo "::error::image_tag 只接受 pg<数字> 格式，例如 pg18。"; exit 1; }
+          echo "IMAGE_REF=${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}" >> "${GITHUB_ENV}"
+          echo "EXPECTED_MAJOR=${IMAGE_TAG#pg}" >> "${GITHUB_ENV}"
+
+      - name: 设置 Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: 拉取待检查镜像
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker pull "${IMAGE_REF}"
+
+      - name: 检查镜像 digest、架构和基础配置
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p audit-results
+          docker buildx imagetools inspect "${IMAGE_REF}" | tee audit-results/manifest.txt
+          docker image inspect "${IMAGE_REF}" > audit-results/image-inspect.json
+          docker image inspect "${IMAGE_REF}" \
+            --format 'RepoDigests={{json .RepoDigests}}{{println}}OS={{.Os}}{{println}}Architecture={{.Architecture}}{{println}}Created={{.Created}}{{println}}Volumes={{json .Config.Volumes}}{{println}}Env={{json .Config.Env}}' \
+            | tee audit-results/image-summary.txt
+          docker run --rm --entrypoint postgres "${IMAGE_REF}" --version \
+            | tee audit-results/postgres-version.txt
+          docker run --rm --entrypoint bash "${IMAGE_REF}" -lc '
+            echo "PGDATA=${PGDATA:-<未设置>}"
+            echo "data_directory=$(postgres -C data_directory)"
+            echo "--- PostgreSQL packages ---"
+            dpkg-query -W -f="${binary:Package}\t${Version}\n" 2>/dev/null | sort || true
+            echo "--- Extension files ---"
+            find /extensions /usr/share/postgresql /usr/lib/postgresql \
+              \( -name "vector.control" -o -name "vector.so" -o -name "postgis.control" -o -name "postgis-*.so" \) \
+              -print 2>/dev/null || true
+          ' | tee audit-results/packages-and-extensions.txt
+
+          actual_major="$(sed -nE 's/^postgres \(PostgreSQL\) ([0-9]+).*/\1/p' audit-results/postgres-version.txt | head -n 1)"
+          [[ "${actual_major}" == "${EXPECTED_MAJOR}" ]] || {
+            echo "::error::标签 ${IMAGE_TAG} 预期 PostgreSQL ${EXPECTED_MAJOR}，镜像实际版本为 ${actual_major:-无法识别}。"
+            exit 1
+          }
+
+      - name: 安装 Trivy
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          version="0.77.0"
+          archive="trivy_${version}_Linux-64bit.tar.gz"
+          curl --retry 3 --retry-all-errors --retry-delay 2 -fsSLo "/tmp/${archive}" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${version}/${archive}"
+          curl --retry 3 --retry-all-errors --retry-delay 2 -fsSLo /tmp/trivy_checksums.txt \
+            "https://github.com/aquasecurity/trivy/releases/download/v${version}/trivy_${version}_checksums.txt"
+          (cd /tmp && grep " ${archive}$" trivy_checksums.txt | sha256sum -c -)
+          tar -xzf "/tmp/${archive}" -C /tmp trivy
+          sudo install /tmp/trivy /usr/local/bin/trivy
+          trivy --version
+
+      - name: 漏洞与敏感信息扫描
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          trivy image --scanners vuln,secret --severity HIGH,CRITICAL \
+            --format json --output audit-results/trivy-high-critical.json \
+            --exit-code 0 "${IMAGE_REF}"
+          trivy image --scanners vuln --format table \
+            --output audit-results/trivy-vulnerabilities.txt \
+            --exit-code 0 "${IMAGE_REF}"
+          trivy image --format cyclonedx \
+            --output audit-results/sbom.cdx.json "${IMAGE_REF}"
+
+      - name: 启动临时数据库并验证 pgvector
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          container="postgres-image-audit"
+          cleanup() { docker rm -f "${container}" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run -d --name "${container}" \
+            -e POSTGRES_PASSWORD='AuditOnly_ChangeMe_2026' \
+            "${IMAGE_REF}" >/dev/null
+
+          ready=false
+          for attempt in $(seq 1 90); do
+            if docker exec "${container}" pg_isready -U postgres -d postgres >/dev/null 2>&1; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "${ready}" != true ]]; then
+            docker logs "${container}" | tee audit-results/container-startup.log
+            echo "::error::临时 PostgreSQL 容器未能在 180 秒内就绪。"
+            exit 1
+          fi
+
+          docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            -c "SELECT version();" > audit-results/runtime-version.txt
+          docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            -c "SELECT name, default_version, installed_version FROM pg_available_extensions WHERE name IN ('vector','postgis') ORDER BY name;" \
+            | tee audit-results/available-extensions.txt
+
+          docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            -c "CREATE EXTENSION vector;" \
+            -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';" \
+            -c "CREATE TABLE vector_audit_test (id bigserial PRIMARY KEY, embedding vector(3));" \
+            -c "INSERT INTO vector_audit_test (embedding) VALUES ('[1,2,3]'), ('[2,3,4]'), ('[3,4,5]');" \
+            -c "CREATE INDEX vector_audit_hnsw ON vector_audit_test USING hnsw (embedding vector_cosine_ops);" \
+            -c "SELECT id, embedding <=> '[1,2,3]' AS cosine_distance FROM vector_audit_test ORDER BY embedding <=> '[1,2,3]' LIMIT 3;" \
+            | tee audit-results/pgvector-runtime-test.txt
+
+          docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
+            -c "SELECT extname, extversion FROM pg_extension ORDER BY extname;" \
+            | tee audit-results/installed-extensions.txt
+          docker logs "${container}" > audit-results/container-logs.txt 2>&1
+
+      - name: 汇总检查结果
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## PostgreSQL 镜像实物检查"
+            echo
+            echo "- **镜像：** `${IMAGE_REF}`"
+            echo "- **预期 PostgreSQL 大版本：** `${EXPECTED_MAJOR}`"
+            echo "- **检查时间：** `$(date -u '+%Y-%m-%d %H:%M:%S UTC')`"
+            echo
+            echo "本次检查包括：manifest digest 与平台、镜像配置和 PGDATA、Debian 软件包、扩展文件、Trivy HIGH/CRITICAL 漏洞与敏感信息扫描、CycloneDX SBOM，以及临时数据库启动和 pgvector/HNSW 实际运行测试。"
+            echo
+            echo "详细输出保存在本次工作流的 `postgres-image-audit` artifact 中。"
+            echo
+            echo "> 漏洞扫描以报告为主，不因发现漏洞自动阻断工作流；镜像版本不匹配、容器无法启动或 pgvector 功能测试失败会使检查失败。"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: 上传检查报告、软件包清单与 SBOM
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: postgres-image-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: audit-results/
+          if-no-files-found: warn
+          retention-days: 30
