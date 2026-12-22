@@ -79,7 +79,7 @@ jobs:
           [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::无法取得待验证镜像 digest。"; exit 1; }
           image_by_digest="${image}@${digest}"
           echo "IMAGE_DIGEST_REF=${image_by_digest}" >> "${GITHUB_ENV}"
-          identity="https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@${GITHUB_REF}"
+          identity="https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@refs/heads/main"
           cosign verify \
             --certificate-identity "${identity}" \
             --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
