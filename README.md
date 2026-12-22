@@ -209,6 +209,7 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https
 ```
 
 签名绑定不可变 digest，而不是可变的 pg18 标签。镜像更新后应使用新 digest 验证。
+
 ## 已发布镜像检查
 
 仓库新增 `PostgreSQL Image Audit` 工作流，用于检查**已经推送到 Docker Hub 的镜像实物**，不只检查 Dockerfile 或上游扩展层。
