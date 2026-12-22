@@ -82,7 +82,7 @@ jobs:
             echo "PGDATA=${PGDATA:-<未设置>}"
             echo "data_directory=$(postgres -C data_directory)"
             echo "--- PostgreSQL packages ---"
-            dpkg-query -W -f="${binary:Package}\t${Version}\n" 2>/dev/null | sort || true
+            dpkg-query -W -f="\${binary:Package}\t\${Version}\n" 2>/dev/null | sort || true
             echo "--- Extension files ---"
             find /extensions /usr/share/postgresql /usr/lib/postgresql \
               \( -name "vector.control" -o -name "vector.so" -o -name "postgis.control" -o -name "postgis-*.so" \) \
