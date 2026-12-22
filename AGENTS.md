@@ -90,7 +90,9 @@ stage alias、构建参数和临时目录中的 layer 名称必须一一对应�
 - cleanup 在 Docker Hub 标签列表读取失败时必须停止破坏性清理；永远不得删除匹配 `^pg[0-9]+$` 的滚动标签。
 - 保持 PostgreSQL 大版本矩阵 `fail-fast: false`，单个大版本失败不得取消其他版本。
 - 验证构建与正式推送构建应共享按 PostgreSQL 大版本隔离的 BuildKit 缓存；不要为了节省时间删除扩展真实创建测试、漏洞门禁、发布后 digest 扫描、SBOM 或 Cosign 签名。
-- 默认 `linux/amd64` 时不需要初始化 QEMU；只有配置非原生目标架构时才启用。
+- 默认构建平台为 `linux/amd64,linux/arm64`；通过 Repository variable `BUILD_PLATFORMS` 可精确设置为 `linux/amd64`、`linux/arm64` 或 `linux/amd64,linux/arm64`。
+- 仅构建 `linux/amd64` 时不需要初始化 QEMU；构建包含 `linux/arm64` 时必须初始化 QEMU。
+- 多平台集成测试的容器必须显式指定 `--platform`；PostgreSQL 官方 entrypoint 初始化期间会启动仅监听 Unix socket 的临时服务，健康检查必须使用 `127.0.0.1` TCP 与 SQL 探测，不能只依赖默认 socket 的 `pg_isready`。
 - Trivy 在同一 job 内只安装一次并重复使用。
 - Docker Hub 登录用户名和访问令牌仅使用 GitHub Actions Repository secrets；镜像仓库名称及非敏感构建策略使用 Repository variables。
 - `IMAGE_NAME` 必须由 Repository variable 提供，不得在工作流或文档中写入具体仓库名。
