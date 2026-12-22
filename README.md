@@ -159,7 +159,7 @@ DROP TABLE IF EXISTS vector_test;
 | 输入 | 默认值 | 作用 |
 |---|---|---|
 | `force_majors` | 空 | 留空时按 `KEEP_MAJORS` 自动选择最新的官方 GA 大版本；填写逗号分隔的数字版本时，只构建指定版本，例如 `19,17`。指定版本必须是 Docker Hub 当前存在的官方纯数字 GA 标签。 |
-| `custom_tags` | 空 | 为本次构建添加额外标签，格式为 `major:tag`，多个映射用逗号分隔，例如 `19:pg19-staging,17:pg17-test`。 |
+| `custom_tags` | 空 | 自定义标签后缀，工作流会自动组合为 `pg<版本号>-<后缀>`。例如 `force_majors=17`、`custom_tags=548` 会生成 `pg17-548`；选择多个版本时，会为每个版本生成对应标签。留空则不添加自定义标签。 |
 
 ## 自动构建与发布规则
 
@@ -180,7 +180,7 @@ DROP TABLE IF EXISTS vector_test;
 |---|---|---|
 | 大版本滚动标签 | `pg19` | 对应 PostgreSQL 大版本；成功构建后更新 |
 | 日期快照标签 | `pg19-20261222` | 按 `SNAPSHOT_TIMEZONE` 生成；已存在时不覆盖 |
-| 自定义标签 | `pg19-staging` | 通过手动运行参数 `custom_tags` 添加 |
+| 自定义标签 | `pg19-548` | 通过手动运行参数 `custom_tags=548` 添加；与所选 PostgreSQL 大版本自动组合 |
 
 日期快照是镜像版本标识，不是数据库备份，也不包含数据库运行时产生的数据。
 
