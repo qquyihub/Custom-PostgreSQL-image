@@ -67,6 +67,8 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: 验证镜像签名与 CycloneDX SBOM 证明
+        id: verify-cosign
+        continue-on-error: true
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -210,6 +212,16 @@ jobs:
             echo "> 有修复版本的 OS / 应用库 HIGH、CRITICAL 漏洞会使门禁失败；官方镜像中的 gosu Go 标准库发现保留在报告中供人工审查。镜像版本不匹配、签名验证失败、容器无法启动或 pgvector 功能测试失败也会使检查失败。"
           } >> "${GITHUB_STEP_SUMMARY}"
 
+      - name: 确认镜像签名与 SBOM 证明验证通过
+        if: always()
+        shell: bash
+        env:
+          COSIGN_OUTCOME: ${{ steps.verify-cosign.outcome }}
+        run: |
+          if [[ "${COSIGN_OUTCOME}" != "success" ]]; then
+            echo "::error::Cosign 镜像签名或 CycloneDX SBOM attestation 验证失败。"
+            exit 1
+          fi
       - name: 上传检查报告、软件包清单与 SBOM
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
