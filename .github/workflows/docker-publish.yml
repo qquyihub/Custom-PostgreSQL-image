@@ -91,6 +91,7 @@ jobs:
 
       - name: 固定 QEMU binfmt 镜像 digest
         id: qemu
+        if: ${{ env.BUILD_PLATFORMS != 'linux/amd64' }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -172,6 +173,33 @@ jobs:
             exit 1
           fi
           mapfile -t PLUGINS <<< "${plugin_stages}"
+
+          # 每个 pglayer stage 必须有对应的全局 ARG、FROM 和 COPY。
+          # 这样新增/移除扩展只需要改 Dockerfile，不需要维护 workflow 清单。
+          copy_stage_count="$(awk '$1 == "COPY" && $2 ~ /^--from=pglayer_/ { count++ } END { print count+0 }' Dockerfile)"
+          [[ "${copy_stage_count}" -eq "${#PLUGINS[@]}" ]] || {
+            echo "::error::Dockerfile 中 pglayer stage 数量与 COPY 数量不一致。"
+            exit 1
+          }
+          for plugin in "${PLUGINS[@]}"; do
+            [[ "${plugin}" =~ ^[a-z0-9_]+$ ]] || {
+              echo "::error::扩展层别名 pglayer_${plugin} 不符合命名规则，只允许小写字母、数字和下划线。"
+              exit 1
+            }
+            image_arg="${plugin^^}_IMAGE"
+            grep -Eq "^ARG[[:space:]]+${image_arg}([[:space:]]|$)" Dockerfile || {
+              echo "::error::Dockerfile 缺少全局 ARG ${image_arg}。"
+              exit 1
+            }
+            grep -Fq "FROM \${${image_arg}} AS pglayer_${plugin}" Dockerfile || {
+              echo "::error::Dockerfile 缺少使用 ${image_arg} 的 pglayer_${plugin} FROM stage。"
+              exit 1
+            }
+            grep -Fq "COPY --from=pglayer_${plugin} / /tmp/pglayers/${plugin}/" Dockerfile || {
+              echo "::error::Dockerfile 缺少 pglayer_${plugin} 对应的 COPY。"
+              exit 1
+            }
+          done
 
           # Docker Hub 官方 postgres 仓库通过 Registry V2 API 读取全部 tags。
           # 先申请公开仓库 pull token，再访问 registry-1.docker.io，避免 Hub tags API 的匿名 403。
@@ -498,7 +526,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: 设置 QEMU
+      - name: 设置 QEMU（仅非原生架构需要）
+        if: ${{ env.BUILD_PLATFORMS != 'linux/amd64' }}
         uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
         with:
           image: ${{ needs.plan.outputs.qemu_image }}
@@ -508,6 +537,10 @@ jobs:
         with:
           version: v0.39.1
           driver-opts: image=${{ needs.plan.outputs.buildkit_image }}
+
+      # 让 shell 中的 docker buildx build 能使用 GitHub Actions 缓存后端。
+      - name: 暴露 GitHub Actions 缓存运行时
+        uses: crazy-max/ghaction-github-runtime@3cb05d89e1f492524af3d41a1c98c83bc3025124 # v3
 
       - name: 登录 Docker Hub
         if: ${{ github.event_name != 'pull_request' }}
@@ -557,6 +590,8 @@ jobs:
               build_args+=(--build-arg "${plugin^^}_IMAGE=${plugin_image}")
             done < <(jq -r 'keys[] | select(. != "base")' <<< "${PINNED_IMAGES}")
             docker buildx build --pull --platform "${platform}" --load "${build_args[@]}" \
+              --cache-from "type=gha,scope=pg${PG_MAJOR}" \
+              --cache-to "type=gha,mode=max,scope=pg${PG_MAJOR}" \
               --tag "${image}" . 2>&1 | tee "validation-results/build-${safe_platform}.log"
 
             trivy image --scanners vuln,secret --severity HIGH,CRITICAL \
@@ -792,21 +827,6 @@ jobs:
           # 每个 PostgreSQL major 使用独立 GHA BuildKit 缓存 scope。
           cache-from: type=gha,scope=${{ matrix.pg_major }}
           cache-to: type=gha,mode=max,scope=${{ matrix.pg_major }}
-
-      - name: 安装 Trivy
-        if: ${{ github.event_name != 'pull_request' }}
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          version="0.77.0"
-          archive="trivy_${version}_Linux-64bit.tar.gz"
-          curl --retry 3 --retry-all-errors --retry-delay 2 -fsSLo "/tmp/${archive}" \
-            "https://github.com/aquasecurity/trivy/releases/download/v${version}/${archive}"
-          curl --retry 3 --retry-all-errors --retry-delay 2 -fsSLo /tmp/trivy_checksums.txt \
-            "https://github.com/aquasecurity/trivy/releases/download/v${version}/trivy_${version}_checksums.txt"
-          (cd /tmp && grep " ${archive}$" trivy_checksums.txt | sha256sum -c -)
-          tar -xzf "/tmp/${archive}" -C /tmp trivy
-          sudo install /tmp/trivy /usr/local/bin/trivy
 
       - name: 扫描最终推送镜像并生成 CycloneDX SBOM
         if: ${{ github.event_name != 'pull_request' }}

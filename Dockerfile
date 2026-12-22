@@ -6,6 +6,7 @@ FROM ${PG_BASE_IMAGE} AS postgres_base
 # Dockerfile 不支持在 COPY --from 的镜像引用参数中展开 ARG。
 # 因此先用动态 FROM 声明外部层，再由 COPY 按固定 stage alias 复制。
 # 新增插件时，先在第一个 FROM 前声明对应的 *_IMAGE ARG，再增加 FROM stage 和下方对应的 COPY。
+# GitHub Actions 会从 pglayer_<layer> stage 自动发现扩展，并校验 ARG/FROM/COPY 一一对应。
 FROM ${PGVECTOR_IMAGE} AS pglayer_pgvector
 
 FROM postgres_base AS final

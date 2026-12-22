@@ -14,9 +14,10 @@
 
 | 文件或目录 | 用途 |
 |---|---|
-| `Dockerfile` | 声明 digest 固定的 PostgreSQL 基础镜像、pglayers 扩展层及扩展文件布局 |
-| `.github/workflows/docker-publish.yml` | 自动发现版本、检查上游 digest、构建并发布镜像 |
-| `.github/workflows/image-audit.yml` | 检查已发布镜像的 digest、软件包、漏洞、SBOM 和运行兼容性 |
+| `Dockerfile` | 声明 PostgreSQL 基础镜像、pglayers 扩展层及扩展文件布局；扩展清单唯一来源 |
+| `.github/workflows/docker-publish.yml` | 自动发现扩展、检查上游 digest、构建、验证并发布镜像 |
+| `AGENTS.md` | 说明扩展新增、移除及仓库自动化维护规范 |
+| `LICENSE` | 本仓库 MIT 许可证 |
 | `.github/dependabot.yml` | 每周检查 GitHub Actions 的 SHA 固定依赖更新 |
 | `.dockerignore` | 控制 Docker 构建上下文 |
 
@@ -26,7 +27,9 @@
 |---|---|---|
 | pgvector | 向量数据类型与向量相似度检索 | 在需要该能力的应用数据库中按需执行 `CREATE EXTENSION vector;` |
 
-本镜像只安装 `pgvector`，不在镜像构建或数据库首次启动时自动执行 `CREATE EXTENSION`。是否启用由具体应用及其数据库决定。
+扩展层由 Dockerfile 自动声明。新增或移除扩展时，只需按 `AGENTS.md` 中的约定修改 Dockerfile 对应的全局 `ARG`、`pglayer_<layer>` stage 和 `COPY`；GitHub Actions 会自动检查声明是否完整、解析所有扩展层，并逐个 PostgreSQL 大版本验证扩展是否可用。无需修改 workflow，也无需维护第二份扩展清单。
+
+本镜像只安装扩展文件，不在镜像构建或数据库首次启动时自动执行 `CREATE EXTENSION`。是否启用由具体应用及其数据库决定。
 
 ### 启用 pgvector
 
@@ -165,6 +168,9 @@ DROP TABLE IF EXISTS vector_test;
 - **版本选择**：默认自动选择最新的 `KEEP_MAJORS` 个纯数字 PostgreSQL 官方 GA 大版本；手动输入可以指定其他仍存在的官方数字版本。
 - **按需构建**：根据上游 digest 与成功构建后的基线判断是否需要构建；只有成功推送的版本才会更新对应基线。
 - **并发控制**：同一时间避免多个工作流竞争同一个日期快照标签。
+- **构建缓存**：验证构建与正式推送构建共享按 PostgreSQL 大版本隔离的 BuildKit 缓存，减少同一运行中的重复编译。
+- **按需初始化 QEMU**：默认仅构建 `linux/amd64` 时跳过 QEMU；配置非原生架构时再启用。
+- **扫描工具复用**：每个大版本 job 只安装一次 Trivy，发布后复用同一二进制执行最终镜像扫描。
 - **快照清理**：按 `KEEP_SNAPSHOTS` 保留活跃大版本的日期快照；可通过 `DELETE_RETIRED_MAJORS` 控制是否清理退出跟踪范围的日期快照。
 
 ## 镜像标签
@@ -312,3 +318,7 @@ docker pull <DOCKERHUB_USERNAME>/<IMAGE_NAME>:pg19
 ```
 
 将占位符替换为实际 Docker Hub 命名空间和镜像仓库名。容器启动、数据库运行参数、数据持久化及数据迁移由镜像使用方根据自己的运行环境单独管理，不属于本仓库的构建流程。
+
+## 许可证
+
+本仓库采用 [MIT License](LICENSE)。该许可证仅适用于本仓库自身的代码、配置和文档；PostgreSQL 官方镜像、pglayers 扩展层及其他第三方组件仍分别受其各自许可证约束。
