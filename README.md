@@ -122,7 +122,7 @@ PostgreSQL 扩展按数据库启用。镜像中的初始化 SQL 只会在空数�
 3. `force_majors` 留空表示强制构建最新 3 个；填写 `19` 表示只构建 PG19；填写 `19,17` 表示构建 PG19 和 PG17。不要填写 `pg19`，这里只接受官方 PostgreSQL 大版本数字。
 4. `custom_tags` 是可选项。例如 `19:pg19-staging,17:pg17-test`，表示给 PG19 和 PG17 分别额外发布两个 Docker Hub 标签。只需要标准标签时留空。
 5. 点击运行，等待 `plan` 和 `build-push` 完成。打开运行摘要确认目标版本、插件清单、动作原因和构建结果；只有构建成功后，才在 Docker Hub 使用对应标签。
-6. 部署环境不运行构建命令。只修改运行环境中的 `.env` 中 `IMAGE_TAG`，然后执行 `docker compose pull && docker compose up -d`。
+6. 部署环境不运行构建命令。只需修改运行环境 `.env` 中的 `IMAGE_TAG`，然后执行 `docker compose pull && docker compose up -d`。
 
 **示例：** 只构建 PG19 并发布 `pg19-staging`：
 
@@ -185,7 +185,7 @@ cp .env.example .env
 - `PG_MAJOR`：当前实际运行的大版本，示例为 `19`，仅供运维记录和迁移时确认。
 - `IMAGE_TAG`：当前部署标签，默认 `pg19`；回滚时可直接改为 `pg19-20261215`。
 - `POSTGRES_PASSWORD`：换成强密码。
-- `POSTGRES_BIND_ADDRESS`：默认 `127.0.0.1`。需要局域网访问时填写 服务器的局域网 IP，并在防火墙中限制来源；不要无保护暴露到公网。
+- `POSTGRES_BIND_ADDRESS`：默认 `127.0.0.1`。需要局域网访问时填写服务器的局域网 IP，并在防火墙中限制来源；不要无保护暴露到公网。
 - `PGDATA_MOUNT`：PG18+ 使用 `/var/lib/postgresql`；PG17 及以前使用 `/var/lib/postgresql/data`。
 - `POSTGRES_VOLUME_NAME`：当前版本的数据卷名称；同一大版本更新时不变。
 
@@ -419,7 +419,7 @@ push 到 `main` 后会强制重建当前最新三个滚动大版本。plan 的�
 因此，新增插件后，还需要执行以下步骤：
 
 1. 确认 Docker Hub 上对应 `pg<major>` 或自定义标签已经构建成功。
-2. 将 部署环境 `.env` 中的 `IMAGE_TAG` 改为目标标签，然后执行 `docker compose pull && docker compose up -d`。
+2. 将部署环境 `.env` 中的 `IMAGE_TAG` 改为目标标签，然后执行 `docker compose pull && docker compose up -d`。
 3. 对需要加入的 `shared_preload_libraries`，确认新镜像的实际配置已经生效；必要时检查并更新现有数据目录中的 `postgresql.conf`，然后重启 PostgreSQL。
 4. 在需要使用该扩展的每个数据库中执行 `CREATE EXTENSION`。例如：
 
