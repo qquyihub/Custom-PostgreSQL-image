@@ -10,6 +10,15 @@ on:
       - .dockerignore
       - .github/workflows/docker-publish.yml
 
+  # Pull Request 只执行各目标平台构建、漏洞扫描和集成测试，不推送镜像。
+  pull_request:
+    branches:
+      - main
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/docker-publish.yml
+
   # 每周一运行一次，检查官方基础镜像与所有 pglayers 插件层的 digest。
   schedule:
     - cron: "23 2 * * 1"
@@ -75,10 +84,13 @@ jobs:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -Eeuo pipefail
-          [[ -n "${DOCKERHUB_USERNAME}" ]] || { echo "::error::请在 Repository secrets 中配置 DOCKERHUB_USERNAME。"; exit 1; }
-          [[ -n "${DOCKERHUB_TOKEN}" ]] || { echo "::error::请在 Repository secrets 中配置 DOCKERHUB_TOKEN。"; exit 1; }
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            [[ -n "${DOCKERHUB_USERNAME}" ]] || { echo "::error::请在 Repository secrets 中配置 DOCKERHUB_USERNAME。"; exit 1; }
+            [[ -n "${DOCKERHUB_TOKEN}" ]] || { echo "::error::请在 Repository secrets 中配置 DOCKERHUB_TOKEN。"; exit 1; }
+          fi
           [[ -n "${IMAGE_NAME}" ]] || { echo "::error::请在 Repository variables 中配置 IMAGE_NAME。"; exit 1; }
           if [[ ! "${IMAGE_NAME}" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
             echo "::error::IMAGE_NAME 格式无效；请填写符合 Docker Hub 仓库命名规则的小写名称。"
@@ -329,6 +341,10 @@ jobs:
                 action="BUILD"
                 reason="push main 命中 paths，强制构建全部滚动版本"
                 ;;
+              pull_request)
+                action="BUILD"
+                reason="Pull Request：仅执行目标架构构建、漏洞扫描和最终镜像集成测试，不推送"
+                ;;
               workflow_dispatch)
                 action="BUILD"
                 if [[ -z "${requested}" ]]; then
@@ -432,6 +448,7 @@ jobs:
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
       - name: 登录 Docker Hub
+        if: ${{ github.event_name != 'pull_request' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -528,7 +545,7 @@ jobs:
     needs:
       - plan
       - validate_image
-    if: ${{ needs.plan.outputs.build_majors != '[]' && needs.validate_image.result == 'success' }}
+    if: ${{ github.event_name != 'pull_request' && needs.plan.outputs.build_majors != '[]' && needs.validate_image.result == 'success' }}
     if: ${{ needs.plan.outputs.build_majors != '[]' }}
     runs-on: ubuntu-latest
     permissions:
@@ -783,7 +800,7 @@ jobs:
       - plan
       - build-push
     # build-push 即使因空矩阵而 Skipped，也执行 cleanup；plan 失败则不做任何破坏性操作。
-    if: ${{ always() && needs.plan.result == 'success' }}
+    if: ${{ always() && needs.plan.result == 'success' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
