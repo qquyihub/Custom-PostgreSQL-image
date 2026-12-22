@@ -72,13 +72,30 @@ jobs:
       build_majors: ${{ steps.plan.outputs.build_majors }}
       snapshot_date: ${{ steps.plan.outputs.snapshot_date }}
       pinned_images: ${{ steps.plan.outputs.pinned_images }}
+      buildkit_image: ${{ steps.buildkit.outputs.image }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: 固定 BuildKit 镜像 digest
+        id: buildkit
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          inspect="$(docker buildx imagetools inspect moby/buildkit:buildx-stable-1)"
+          digest="$(awk '$1 == "Digest:" { print $2; exit }' <<< "${inspect}")"
+          [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::无法解析 BuildKit 镜像 digest。"; exit 1; }
+          echo "image=moby/buildkit@${digest}" >> "${GITHUB_OUTPUT}"
+
       - name: 设置 Docker Buildx
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        with:
+          version: v0.39.1
+          driver-opts: image=${{ needs.plan.outputs.buildkit_image }}
+        with:
+          version: v0.39.1
+          driver-opts: image=${{ steps.buildkit.outputs.image }}
 
       - name: 校验 Docker Hub Repository secrets 与 variables
         shell: bash
