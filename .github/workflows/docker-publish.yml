@@ -266,7 +266,7 @@ jobs:
             printf '%s\n' "${digests}"
           }
 
-          # 北京日期只在 plan 生成一次，所有构建分支统一使用该输出。
+          # 快照日期只在 plan 生成一次，所有构建分支统一使用该输出。
           SNAPSHOT_DATE="$(TZ="${SNAPSHOT_TIMEZONE}" date +%Y%m%d)"
           BUILD_MAJORS=()
           declare -A build_lookup=()
@@ -374,7 +374,7 @@ jobs:
             echo "- **本次计划检查/构建版本：** \`${CANDIDATE_MAJORS[*]}\`"
             echo "- **本轮快照保留管理版本：** \`${CLEANUP_MAJORS[*]}\`"
             echo "- **自定义标签映射：** \`${custom_tags:-无}\`"
-            echo "- **本次统一快照日期（${SNAPSHOT_TIMEZONE}）：** \`${SNAPSHOT_DATE}\`"
+            echo "- **本次统一快照日期（${process.env.SNAPSHOT_TIMEZONE}）：** \`${SNAPSHOT_DATE}\`"
             echo "- **CHECK_BASE_IMAGE：** \`${CHECK_BASE_IMAGE}\`"
             echo
             echo "| PG major | 动作 | digest SHA-256 前 12 位 | 原因 |"
@@ -434,6 +434,7 @@ jobs:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           PG_MAJOR: ${{ matrix.pg_major }}
           SNAPSHOT_DATE: ${{ needs.plan.outputs.snapshot_date }}
+          SNAPSHOT_TIMEZONE: ${{ env.SNAPSHOT_TIMEZONE }}
         run: |
           set -Eeuo pipefail
           # 按需求兼容旧版 /v2/users/login；Docker 官方已将其标记为 Deprecated，失败时回退新接口。
