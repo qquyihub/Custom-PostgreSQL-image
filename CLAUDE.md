@@ -76,7 +76,7 @@
 
 ## 6. 部署与 PostgreSQL 数据安全
 
-- 部署环境 只拉取 Docker Hub 已发布镜像，不在 部署环境 上构建。
+- 部署环境只拉取 Docker Hub 已发布镜像，不在部署环境中构建。
 - 同一 PostgreSQL major 更新镜像时沿用该 major 的数据卷；不要把 `down -v` 当作升级步骤。
 - PG18+ 与 PG17 及以前的官方数据卷挂载根路径不同，必须核对 `.env` 的 `PGDATA_MOUNT`。
 - init SQL 只在空数据目录首次初始化时执行。已有数据卷要手动启用扩展，并检查真实生效的 `postgresql.conf`。
@@ -111,4 +111,4 @@ docker buildx build --platform linux/amd64 --build-arg PG_MAJOR=19 --progress=pl
 - 项目全局规则变化才修改 `AGENTS.md`；Claude Code 专属流程变化才修改 `CLAUDE.md`。不要把同一段规则复制到多个文件。
 - 如果工作方式改变，更新本文件时只写 Claude Code 专属差异，并在 `AGENTS.md` 中维护通用约束。
 - 保持中文注释与中文运维说明；固定技术名词、命令、配置键和 tag 保留原样。
-- 最终向用户汇报修改文件、功能变化、已执行验证、未执行验证，以及后续需要用户在 GitHub/Docker Hub/部署环境 完成的步骤。
+- 最终向用户汇报修改文件、功能变化、已执行验证、未执行验证，以及后续需要用户在 GitHub/Docker Hub/部署环境完成的步骤。
