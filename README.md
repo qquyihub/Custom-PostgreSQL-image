@@ -184,7 +184,7 @@ DROP TABLE IF EXISTS vector_test;
 
 ### 最终镜像漏洞扫描
 
-发布前对每个目标架构构建的最终镜像执行 Trivy HIGH、CRITICAL 漏洞扫描；推送后再按不可变 digest 对最终镜像复查。发现 HIGH 或 CRITICAL 漏洞时门禁失败，报告作为 Actions artifact 保存。
+发布前对每个目标架构构建的最终镜像执行 Trivy 全量 HIGH、CRITICAL 漏洞扫描；推送后再按不可变 digest 对最终镜像复查。完整报告保留 OS 与 Go 等二进制组件的发现；自动门禁针对有修复版本的 OS / 应用库 HIGH、CRITICAL 漏洞，发现此类问题时阻断发布。尚无修复版本的条目和 Go 二进制可达性不明的发现仍会保留在报告中，供人工审查，避免把不可修复或无法确认可达性的条目直接当作已修复。
 
 ### 上游镜像 digest 固定
 
