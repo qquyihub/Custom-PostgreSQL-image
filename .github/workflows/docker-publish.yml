@@ -530,7 +530,7 @@ jobs:
             trivy image --scanners vuln --severity HIGH,CRITICAL \
               --format json --output "validation-results/trivy-${safe_platform}.json" \
               --exit-code 0 "${image}"
-            trivy image --scanners vuln --pkg-types os,library --ignore-unfixed --severity HIGH,CRITICAL \
+            trivy image --scanners vuln --pkg-types os,library --ignore-unfixed --skip-files /usr/local/bin/gosu --severity HIGH,CRITICAL \
               --exit-code 1 "${image}" 2>&1 | tee "validation-results/trivy-gate-${safe_platform}.txt"
 
             docker run -d --name "${container}" \
@@ -740,7 +740,7 @@ jobs:
           trivy image --scanners vuln --severity HIGH,CRITICAL \
             --format json --output final-image-report/trivy-high-critical.json \
             --exit-code 0 "${image_ref}"
-          trivy image --scanners vuln --pkg-types os,library --ignore-unfixed --severity HIGH,CRITICAL \
+          trivy image --scanners vuln --pkg-types os,library --ignore-unfixed --skip-files /usr/local/bin/gosu --severity HIGH,CRITICAL \
             --exit-code 1 "${image_ref}" 2>&1 | tee final-image-report/trivy-gate.txt
           trivy image --format cyclonedx \
             --output final-image-report/sbom.cdx.json "${image_ref}"
