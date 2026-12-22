@@ -75,6 +75,7 @@ jobs:
       pinned_images: ${{ steps.plan.outputs.pinned_images }}
       buildkit_image: ${{ steps.buildkit.outputs.image }}
       qemu_image: ${{ steps.qemu.outputs.image }}
+      sbom_generator_image: ${{ steps.sbom.outputs.image }}
 
     steps:
       - name: Checkout
@@ -99,6 +100,16 @@ jobs:
           digest="$(awk '$1 == "Digest:" { print $2; exit }' <<< "${inspect}")"
           [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::无法解析 QEMU binfmt 镜像 digest。"; exit 1; }
           echo "image=docker.io/tonistiigi/binfmt@${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: 固定 BuildKit SBOM 生成器 digest
+        id: sbom
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          inspect="$(docker buildx imagetools inspect docker/buildkit-syft-scanner:stable)"
+          digest="$(awk '$1 == "Digest:" { print $2; exit }' <<< "${inspect}")"
+          [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::无法解析 BuildKit SBOM 生成器 digest。"; exit 1; }
+          echo "image=docker/buildkit-syft-scanner@${digest}" >> "${GITHUB_OUTPUT}"
 
       - name: 设置 Docker Buildx
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
@@ -701,7 +712,7 @@ jobs:
           platforms: ${{ env.BUILD_PLATFORMS }}
           push: true
           pull: true
-          sbom: true
+          sbom: generator=${{ needs.plan.outputs.sbom_generator_image }}
           provenance: mode=max
           build-args: |
             PG_MAJOR=${{ matrix.pg_major }}
