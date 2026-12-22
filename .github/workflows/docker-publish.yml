@@ -36,16 +36,19 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Docker Hub 仓库名统一只在这里维护。
-  IMAGE_NAME: uyihub-postgis
+  # 镜像仓库名必须通过 Repository variable 提供，不在代码中设置默认值。
+  IMAGE_NAME: ${{ vars.IMAGE_NAME }}
   # 自动保留最新 N 个官方纯数字 PostgreSQL GA 大版本。
-  KEEP_MAJORS: "3"
+  KEEP_MAJORS: ${{ vars.KEEP_MAJORS || '3' }}
   # 活跃大版本每个保留最近 N 个日期快照。
-  KEEP_SNAPSHOTS: "5"
+  KEEP_SNAPSHOTS: ${{ vars.KEEP_SNAPSHOTS || '5' }}
   # true：官方 postgres:<major> digest 变化也触发构建；false：只监控插件层。
-  CHECK_BASE_IMAGE: "true"
-  # true：清理已退出滚动矩阵的大版本快照；滚动标签始终不删除。
-  DELETE_RETIRED_MAJORS: "true"
+  CHECK_BASE_IMAGE: ${{ vars.CHECK_BASE_IMAGE || 'true' }}
+  # true：清理已退出滚动矩阵的大版本日期快照；滚动标签始终不删除。
+  DELETE_RETIRED_MAJORS: ${{ vars.DELETE_RETIRED_MAJORS || 'true' }}
+  # 日期快照时区与 Buildx 目标平台。
+  SNAPSHOT_TIMEZONE: ${{ vars.SNAPSHOT_TIMEZONE || 'Asia/Shanghai' }}
+  BUILD_PLATFORMS: ${{ vars.BUILD_PLATFORMS || 'linux/amd64' }}
 
 jobs:
   plan:
@@ -63,6 +66,23 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: 校验 Docker Hub Repository secrets 与 variables
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+        run: |
+          set -Eeuo pipefail
+          [[ -n "${DOCKERHUB_USERNAME}" ]] || { echo "::error::请在 Repository secrets 中配置 DOCKERHUB_USERNAME。"; exit 1; }
+          [[ -n "${DOCKERHUB_TOKEN}" ]] || { echo "::error::请在 Repository secrets 中配置 DOCKERHUB_TOKEN。"; exit 1; }
+          [[ -n "${IMAGE_NAME}" ]] || { echo "::error::请在 Repository variables 中配置 IMAGE_NAME。"; exit 1; }
+          if [[ ! "${IMAGE_NAME}" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
+            echo "::error::IMAGE_NAME 格式无效；请填写符合 Docker Hub 仓库命名规则的小写名称。"
+            exit 1
+          fi
+
 
       # 缓存目录内按 major 分文件；cache key 带 run_id/run_attempt，避免覆盖不可变缓存。
       - name: 恢复上一次成功构建的 digest 基线
@@ -263,8 +283,8 @@ jobs:
             printf '%s\n' "${digests}"
           }
 
-          # 北京日期只在 plan 生成一次，所有构建分支统一使用该输出。
-          SNAPSHOT_DATE="$(TZ=Asia/Shanghai date +%Y%m%d)"
+          # 快照日期只在 plan 生成一次，所有构建分支统一使用该输出。
+          SNAPSHOT_DATE="$(TZ="${SNAPSHOT_TIMEZONE}" date +%Y%m%d)"
           BUILD_MAJORS=()
           declare -A build_lookup=()
 
@@ -371,7 +391,7 @@ jobs:
             echo "- **本次计划检查/构建版本：** \`${CANDIDATE_MAJORS[*]}\`"
             echo "- **本轮快照保留管理版本：** \`${CLEANUP_MAJORS[*]}\`"
             echo "- **自定义标签映射：** \`${custom_tags:-无}\`"
-            echo "- **本次统一快照日期（Asia/Shanghai）：** \`${SNAPSHOT_DATE}\`"
+            echo "- **本次统一快照日期（${SNAPSHOT_TIMEZONE}）：** \`${SNAPSHOT_DATE}\`"
             echo "- **CHECK_BASE_IMAGE：** \`${CHECK_BASE_IMAGE}\`"
             echo
             echo "| PG major | 动作 | digest SHA-256 前 12 位 | 原因 |"
@@ -431,6 +451,7 @@ jobs:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           PG_MAJOR: ${{ matrix.pg_major }}
           SNAPSHOT_DATE: ${{ needs.plan.outputs.snapshot_date }}
+          SNAPSHOT_TIMEZONE: ${{ env.SNAPSHOT_TIMEZONE }}
         run: |
           set -Eeuo pipefail
           # 按需求兼容旧版 /v2/users/login；Docker 官方已将其标记为 Deprecated，失败时回退新接口。
@@ -502,13 +523,13 @@ jobs:
           flavor: |
             latest=false
 
-      - name: 构建并推送 linux/amd64 镜像
+      - name: 构建并推送镜像
         id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
-          platforms: linux/amd64
+          platforms: ${{ env.BUILD_PLATFORMS }}
           push: true
           build-args: |
             PG_MAJOR=${{ matrix.pg_major }}
@@ -545,13 +566,14 @@ jobs:
         env:
           PG_MAJOR: ${{ matrix.pg_major }}
           SNAPSHOT_DATE: ${{ needs.plan.outputs.snapshot_date }}
+          SNAPSHOT_TIMEZONE: ${{ env.SNAPSHOT_TIMEZONE }}
         with:
           script: |
             const title = "[PostgreSQL] 自定义镜像构建失败";
             const body = [
               `PostgreSQL **${process.env.PG_MAJOR}** 的自定义镜像构建或推送失败。`,
               "",
-              `- 快照日期：\`${process.env.SNAPSHOT_DATE}\`（Asia/Shanghai）`,
+              `- 快照日期：\`${process.env.SNAPSHOT_DATE}\`（${process.env.SNAPSHOT_TIMEZONE}）`,
               `- 工作流运行：${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`, 
               "- 请首先核对 pglayers 官方扩展目录/支持矩阵，确认 Dockerfile 中列出的全部插件是否都已发布该 PostgreSQL 大版本的镜像层。",
               "- 同时检查 Docker Hub Secrets、Dockerfile 构建日志与 PostgreSQL 版本兼容性。",

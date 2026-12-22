@@ -63,6 +63,5 @@ RUN set -eux; \
         exit 1; \
     fi; \
     printf "shared_preload_libraries = '%s'\n" "${PRELOAD_LIBRARIES}" >> /usr/share/postgresql/postgresql.conf.sample; \
-    printf "cron.database_name = 'postgres'\n" >> /usr/share/postgresql/postgresql.conf.sample; \
     printf "cron.host = ''\n" >> /usr/share/postgresql/postgresql.conf.sample; \
     rm -rf /tmp/pglayers /tmp/preload.txt
