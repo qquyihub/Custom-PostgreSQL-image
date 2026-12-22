@@ -8,22 +8,12 @@ FROM postgres:${PG_MAJOR} AS postgres_base
 # 因此先用动态 FROM 声明外部层，再由 COPY 按固定 stage alias 复制。
 # 新增插件时，在这里增加一个 FROM，在下方增加对应的一条 COPY。
 FROM ghcr.io/pglayers/pgx-pgvector:${PG_MAJOR} AS pglayer_pgvector
-FROM ghcr.io/pglayers/pgx-pg_cron:${PG_MAJOR} AS pglayer_pg_cron
-FROM ghcr.io/pglayers/pgx-pg_stat_monitor:${PG_MAJOR} AS pglayer_pg_stat_monitor
 
 FROM postgres_base AS final
 ARG PG_MAJOR
 
 # 每个 pglayers 层先复制到独立临时目录，PG18+ 后续可归位到隔离命名空间。
 COPY --from=pglayer_pgvector / /tmp/pglayers/pgvector/
-COPY --from=pglayer_pg_cron / /tmp/pglayers/pg_cron/
-COPY --from=pglayer_pg_stat_monitor / /tmp/pglayers/pg_stat_monitor/
-
-# preload.txt 是 shared_preload_libraries 的唯一维护入口。
-COPY preload.txt /tmp/preload.txt
-
-# 初始化 SQL 由官方 postgres entrypoint 在首次初始化数据目录时执行。
-COPY init/ /docker-entrypoint-initdb.d/
 
 RUN set -eux; \
     if [ "${PG_MAJOR}" -ge 18 ]; then \
@@ -57,11 +47,4 @@ RUN set -eux; \
             cp -a "${source_dir}/." /; \
         done; \
     fi; \
-    PRELOAD_LIBRARIES="$(tr -d '[:space:]' < /tmp/preload.txt)"; \
-    if [ -z "${PRELOAD_LIBRARIES}" ]; then \
-        echo "ERROR: preload.txt 不能为空；请填写需要预加载的库名。" >&2; \
-        exit 1; \
-    fi; \
-    printf "shared_preload_libraries = '%s'\n" "${PRELOAD_LIBRARIES}" >> /usr/share/postgresql/postgresql.conf.sample; \
-    printf "cron.host = ''\n" >> /usr/share/postgresql/postgresql.conf.sample; \
-    rm -rf /tmp/pglayers /tmp/preload.txt
+    rm -rf /tmp/pglayers
