@@ -11,9 +11,9 @@
 1. GitHub 仓库保存 Dockerfile、扩展配置、初始化 SQL 和 GitHub Actions 工作流。
 2. GitHub Actions 动态发现官方 PostgreSQL GA 大版本，检测官方基础镜像与 pglayers 扩展层的 digest，并构建镜像。
 3. 构建完成后推送到 Docker Hub。
-4. 部署环境 **只拉取已构建并推送的镜像**，再通过 Docker Compose 启动 PostgreSQL。
+4. 部署环境**只拉取已构建并推送的镜像**，再通过 Docker Compose 启动 PostgreSQL。
 
-部署环境 不承担 Docker 镜像构建、扩展编译或插件安装工作。除非用户明确要求修改架构，否则不要把构建步骤迁移到 部署环境。
+部署环境不承担 Docker 镜像构建、扩展编译或插件安装工作。除非用户明确要求修改架构，否则不要把构建步骤迁移到部署环境。
 
 当前目标架构为 `linux/amd64`。不要擅自增加 arm64、多架构发布、其他镜像仓库或新的部署平台。
 
@@ -26,8 +26,8 @@
 | `init/01-contrib.sql` | 新建空数据目录时自动创建的 PostgreSQL contrib 扩展 |
 | `init/01-extensions.sql` | 新建空数据目录时自动创建的第三方扩展 |
 | `.github/workflows/docker-publish.yml` | 版本发现、digest 检测、构建矩阵、标签发布、基线晋升与快照清理的自动化定义 |
-| `.env.example` | 部署环境 Compose 环境变量模板；不得放真实密码或 Token |
-| `docker-compose.yml` | 部署环境 运行已发布镜像；不得在这里加入 build 指令 |
+| `.env.example` | Compose 环境变量模板；不得放真实密码或 Token |
+| `docker-compose.yml` | 运行已发布镜像；不得在这里加入 build 指令 |
 | `docker-compose.migrate.yml` | 大版本逻辑迁移时临时覆盖初始化目录 |
 | `README.md` | 面向仓库使用者的部署、运维、插件管理和迁移说明 |
 | `AGENTS.md` | 所有 AI Agent 必须遵守的通用工程约束 |
@@ -153,14 +153,14 @@ COPY --from=pglayer_example / /tmp/pglayers/example/
 - 自定义标签不属于快照保留范围，不得将它们误识别为日期快照或滚动标签。
 - 单个标签删除失败只告警并继续；不能因此停止其他标签的清理。
 
-## 7. 部署环境 运行与数据安全约束
+## 7. 运行与数据安全约束
 
 - `docker-compose.yml` 只能引用已发布镜像，例如 `${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}`；部署环境 操作是 `docker compose pull` 和 `docker compose up -d`，不要要求 部署环境 执行 `docker build`。
 - 数据必须使用持久化 named volume 或用户明确配置的持久化挂载。
 - 同一 PostgreSQL 大版本的小版本/扩展镜像更新通常沿用原数据卷；不得建议用 `docker compose down -v` 作为日常更新方式。
 - PG18+ 官方镜像使用 `/var/lib/postgresql` 作为卷挂载根路径；PG17 及以前使用 `/var/lib/postgresql/data`。修改 `PGDATA_MOUNT` 时必须与目标大版本匹配。
 - `.env`、备份 SQL、digest 暂存文件和凭据不得提交 Git。
-- 默认数据库端口只绑定本机地址；如果用户要求 LAN 访问，应提醒设置 部署环境 LAN IP 和防火墙，不要默认公开暴露到公网。
+- 默认数据库端口只绑定本机地址；如果用户要求 LAN 访问，应提醒设置 服务器局域网 IP 和防火墙，不要默认公开暴露到公网。
 - 镜像快照不是数据库备份。镜像回滚不恢复数据库内容，也不能保证已经执行扩展数据迁移的库可以安全回退。
 - PostgreSQL 大版本不能直接复用旧大版本数据卷。按 README 的备份、独立新卷、逻辑恢复、验证流程迁移；迁移失败时保留旧数据卷。
 - 对 `DROP EXTENSION ... CASCADE`、删除 Docker volume、清理备份等破坏性操作，必须明确说明影响并要求用户确认，不得擅自执行。
