@@ -8,7 +8,7 @@
 2. 检查工作区状态和现有差异，不覆盖已有修改。
 3. 根据任务读取实现文件：
    - 镜像构建：`Dockerfile`、`.dockerignore`。
-   - 扩展配置：`preload.txt`、`init/*.sql`。
+   - 扩展配置：`Dockerfile` 中的 pglayers 层及对应复制逻辑。
    - 自动构建发布：`.github/workflows/docker-publish.yml`。
 4. 修改实现时同步更新 README 中相关构建参数和使用说明。
 5. 保持最小改动，不随意重写工作流或改变已有标签规则。
@@ -17,8 +17,7 @@
 ## 维护注意事项
 
 - Dockerfile 是第三方 pglayers 插件层清单的唯一来源。
-- `preload.txt` 是启动预加载库清单的唯一维护入口。
-- 初始化 SQL 只在空数据目录首次初始化时运行。
+- 本仓库只安装 pglayers 扩展文件，不自动预加载扩展，也不自动执行 `CREATE EXTENSION`；应用按需启用。
 - PG17 及以前与 PG18+ 的扩展文件布局不同，修改时必须分别核对。
 - Docker Hub 登录用户名和访问令牌放在 GitHub Actions Repository secrets；镜像仓库名称及非敏感构建策略放在 Repository variables。
 - IMAGE_NAME 必须通过 Repository variable 提供，不在代码或文档中写入具体仓库名。
