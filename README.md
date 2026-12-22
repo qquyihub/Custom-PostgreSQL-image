@@ -76,17 +76,27 @@ cp .env.example .env
 
 ### GitHub Actions Repository variables
 
-进入仓库的 `Settings → Secrets and variables → Actions → Variables`，在 **Repository variables** 中添加以下变量。镜像仓库名称为必填项，其余策略变量可不设置，未设置时使用表中默认值。
+进入仓库的 `Settings → Secrets and variables → Actions → Variables`，在 **Repository variables** 中添加以下变量。
 
-| Variable | 是否必填 | 默认值 | 作用 |
+| Name | 是否必填 | 未填写时使用的值 | 作用及填写内容 |
 |---|---|---|---|
-| `IMAGE_NAME` | 是 | 无 | Docker Hub 镜像仓库名称；必须与部署端 `.env` 中的值一致 |
-| `KEEP_MAJORS` | 否 | `3` | 自动滚动构建和管理的最新 PostgreSQL 官方 GA 大版本数量 |
-| `KEEP_SNAPSHOTS` | 否 | `5` | 每个活跃大版本保留的最新日期快照数量 |
-| `CHECK_BASE_IMAGE` | 否 | `true` | 是否将官方基础镜像 digest 纳入上游变化检测 |
-| `DELETE_RETIRED_MAJORS` | 否 | `true` | 是否删除已退出自动滚动范围的大版本日期快照；滚动标签不会删除 |
-| `SNAPSHOT_TIMEZONE` | 否 | `Asia/Shanghai` | 生成日期快照标签时使用的时区 |
-| `BUILD_PLATFORMS` | 否 | `linux/amd64` | Buildx 构建和发布的目标平台，多个平台按 Docker Buildx 格式填写 |
+| `IMAGE_NAME` | 是 | 无 | Docker Hub 中的镜像仓库名称。填写仓库名称本身，不要填写 Docker Hub 用户名/组织名、前面的斜杠或末尾的标签。它必须与部署端本地 `.env` 中的 `IMAGE_NAME` 完全一致。 |
+| `KEEP_MAJORS` | 否 | `3` | 自动跟踪的 PostgreSQL 官方 GA 大版本数量。填写正整数，例如 `3` 表示自动选择官方当前最新的 3 个大版本；手动运行工作流时，也可以通过 `force_majors` 指定版本。 |
+| `KEEP_SNAPSHOTS` | 否 | `5` | 每个受管理的大版本保留多少个最新日期快照标签。填写正整数，例如 `5` 表示每个大版本最多保留最近 5 个日期快照；不影响滚动标签。 |
+| `CHECK_BASE_IMAGE` | 否 | `true` | 是否把 PostgreSQL 官方基础镜像的 digest 变化纳入检查。填写 `true` 或 `false`；`true` 表示基础镜像更新也可触发构建，`false` 表示只检查插件层变化。 |
+| `DELETE_RETIRED_MAJORS` | 否 | `true` | 是否清理已退出自动跟踪范围的大版本日期快照。填写 `true` 或 `false`；`true` 表示清理这些旧快照，`false` 表示保留。无论此项如何设置，已有的 `pg<版本号>` 滚动标签都不会被删除。 |
+| `SNAPSHOT_TIMEZONE` | 否 | `Asia/Shanghai` | 日期快照标签使用的时区，填写有效的 IANA 时区名称，例如 `Asia/Shanghai`、`Asia/Tokyo` 或 `UTC`。它决定日期标签中的年月日以及工作流摘要显示的日期。 |
+| `BUILD_PLATFORMS` | 否 | `linux/amd64` | Docker Buildx 构建并发布的目标平台。填写 Buildx 支持的平台标识；单个平台如 `linux/amd64`，多个平台用英文逗号分隔，如 `linux/amd64,linux/arm64`。目标平台需要与基础镜像及所有扩展层的可用架构兼容。 |
+
+以上变量除 `IMAGE_NAME` 外均可不创建，工作流会使用默认值。若要覆盖默认值，请在 Repository variables 中创建同名变量，并按表格要求填写；布尔值使用小写 `true` 或 `false`，数量使用正整数。
+
+**填写时需要注意：**
+
+- `IMAGE_NAME` 是必填项。工作流会将它与 Repository secrets 中的 Docker Hub 命名空间组合成完整镜像地址。
+- `KEEP_MAJORS` 和 `KEEP_SNAPSHOTS` 只接受正整数，不要填写单位或文字。
+- `CHECK_BASE_IMAGE` 和 `DELETE_RETIRED_MAJORS` 只填写 `true` 或 `false`。
+- `BUILD_PLATFORMS` 的多个平台之间使用英文逗号，不要使用空格或分号。
+- 修改 Repository variables 后，后续新启动的工作流会读取新值；已经运行中的工作流不会自动切换配置。
 
 ### GitHub Actions Repository secrets
 
