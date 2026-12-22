@@ -218,9 +218,11 @@ jobs:
             echo "--- PostgreSQL packages ---"
             dpkg-query -W -f="${binary:Package}\t${Version}\n" 2>/dev/null | sort || true
             echo "--- pgvector files ---"
-            find /extensions /usr/share/postgresql /usr/lib/postgresql \
-              \( -name "vector.control" -o -name "vector.so" \) \
-              -print 2>/dev/null | tee /tmp/pgvector-files.txt
+            for search_dir in /extensions /usr/share/postgresql /usr/lib/postgresql; do
+              if [ -d "${search_dir}" ]; then
+                find "${search_dir}" \( -name "vector.control" -o -name "vector.so" \) -print
+              fi
+            done | tee /tmp/pgvector-files.txt
             grep -q "vector.control" /tmp/pgvector-files.txt
             grep -q "vector.so" /tmp/pgvector-files.txt
           ' | tee audit-results/packages-and-extensions.txt
