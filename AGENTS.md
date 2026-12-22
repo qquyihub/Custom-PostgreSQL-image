@@ -124,7 +124,7 @@ COPY --from=pglayer_example / /tmp/pglayers/example/
 
 ### 6.3 日期与标签
 
-- `IMAGE_NAME` 在 workflow 顶部统一配置；部署环境 `.env` 中必须与它一致。
+- `IMAGE_NAME` 在 workflow 顶部统一配置；部署环境的 `.env` 中必须与它一致。
 - 禁止 `latest` 和裸数字标签。
 - 标准滚动标签：`pg<major>`，成功构建可覆盖，cleanup 永远不得删除。
 - 日期快照标签：`pg<major>-YYYYMMDD`；日期必须由 plan job 使用 `TZ=Asia/Shanghai date +%Y%m%d` 生成一次，再作为 output 传给所有矩阵分支。
@@ -155,12 +155,12 @@ COPY --from=pglayer_example / /tmp/pglayers/example/
 
 ## 7. 运行与数据安全约束
 
-- `docker-compose.yml` 只能引用已发布镜像，例如 `${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}`；部署操作是 `docker compose pull` 和 `docker compose up -d`，不要要求 部署环境执行 `docker build`。
+- `docker-compose.yml` 只能引用已发布镜像，例如 `${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}`；部署操作是 `docker compose pull` 和 `docker compose up -d`，不要要求部署环境执行 `docker build`。
 - 数据必须使用持久化 named volume 或用户明确配置的持久化挂载。
 - 同一 PostgreSQL 大版本的小版本/扩展镜像更新通常沿用原数据卷；不得建议用 `docker compose down -v` 作为日常更新方式。
 - PG18+ 官方镜像使用 `/var/lib/postgresql` 作为卷挂载根路径；PG17 及以前使用 `/var/lib/postgresql/data`。修改 `PGDATA_MOUNT` 时必须与目标大版本匹配。
 - `.env`、备份 SQL、digest 暂存文件和凭据不得提交 Git。
-- 默认数据库端口只绑定本机地址；如果用户要求 LAN 访问，应提醒设置 服务器局域网 IP 和防火墙，不要默认公开暴露到公网。
+- 默认数据库端口只绑定本机地址；如果用户要求 LAN 访问，应提醒设置服务器局域网 IP 和防火墙，不要默认公开暴露到公网。
 - 镜像快照不是数据库备份。镜像回滚不恢复数据库内容，也不能保证已经执行扩展数据迁移的库可以安全回退。
 - PostgreSQL 大版本不能直接复用旧大版本数据卷。按 README 的备份、独立新卷、逻辑恢复、验证流程迁移；迁移失败时保留旧数据卷。
 - 对 `DROP EXTENSION ... CASCADE`、删除 Docker volume、清理备份等破坏性操作，必须明确说明影响并要求用户确认，不得擅自执行。
