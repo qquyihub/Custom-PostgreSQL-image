@@ -20,6 +20,7 @@ on:
       - .dockerignore
       - .github/workflows/docker-publish.yml
       - .github/workflows/image-audit.yml
+      - README.md
 
   # 每周一运行一次，检查官方基础镜像与所有 pglayers 插件层的 digest。
   schedule:
