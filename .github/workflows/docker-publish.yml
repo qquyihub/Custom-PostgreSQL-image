@@ -9,6 +9,7 @@ on:
       - Dockerfile
       - .dockerignore
       - .github/workflows/docker-publish.yml
+      - .github/workflows/image-audit.yml
 
   # Pull Request 只执行各目标平台构建、漏洞扫描和集成测试，不推送镜像。
   pull_request:
@@ -18,6 +19,7 @@ on:
       - Dockerfile
       - .dockerignore
       - .github/workflows/docker-publish.yml
+      - .github/workflows/image-audit.yml
 
   # 每周一运行一次，检查官方基础镜像与所有 pglayers 插件层的 digest。
   schedule:
