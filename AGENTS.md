@@ -27,7 +27,9 @@
 - 日期快照不得覆盖；滚动标签按既定规则更新。
 - cleanup 在标签列表读取失败时必须停止破坏性清理。
 - 永远不得删除匹配 `^pg[0-9]+$` 的滚动标签。
-- GitHub Actions 凭据仅使用 Secrets；非敏感策略配置使用 Variables 并提供合理默认值。
+- GitHub Actions 的 Docker Hub 登录用户名和访问令牌仅使用 Repository secrets；镜像仓库名称及非敏感策略配置使用 Repository variables。
+- IMAGE_NAME 必须由 Repository variable 提供，不得在工作流、模板或说明文档中写入具体仓库名；部署端通过本地 .env 提供对应值。
+- 工作流开始执行构建计划前必须校验必需的 Repository secrets 和 IMAGE_NAME。
 - 保持最小权限，外部输入先校验再用于 shell 操作。
 
 ## 4. PostgreSQL 运行与数据安全
