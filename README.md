@@ -122,7 +122,7 @@ PostgreSQL 扩展按数据库启用。镜像中的初始化 SQL 只会在空数�
 3. `force_majors` 留空表示强制构建最新 3 个；填写 `19` 表示只构建 PG19；填写 `19,17` 表示构建 PG19 和 PG17。不要填写 `pg19`，这里只接受官方 PostgreSQL 大版本数字。
 4. `custom_tags` 是可选项。例如 `19:pg19-staging,17:pg17-test`，表示给 PG19 和 PG17 分别额外发布两个 Docker Hub 标签。只需要标准标签时留空。
 5. 点击运行，等待 `plan` 和 `build-push` 完成。打开运行摘要确认目标版本、插件清单、动作原因和构建结果；只有构建成功后，才在 Docker Hub 使用对应标签。
-6. 部署环境不运行构建命令。只修改 部署环境 的 `.env` 中 `IMAGE_TAG`，然后执行 `docker compose pull && docker compose up -d`。
+6. 部署环境不运行构建命令。只修改运行环境中的 `.env` 中 `IMAGE_TAG`，然后执行 `docker compose pull && docker compose up -d`。
 
 **示例：** 只构建 PG19 并发布 `pg19-staging`：
 
@@ -479,7 +479,7 @@ docker compose exec db psql -U postgres -d postgres -c "SHOW shared_preload_libr
 2. 如果移除的是 `pg_stat_statements`，还要从 `preload.txt` 删除 `pg_stat_statements`。其他 contrib 扩展只有在其文档要求预加载时才需要调整 `preload.txt`。
 3. 提交并 push，触发镜像重建。
 
-如果现有 部署环境 数据库已经安装了该扩展，还需要先在每个数据库中检查依赖并执行 `DROP EXTENSION IF EXISTS <extension_name>;`，再部署新配置。与 pglayers 插件不同，移除 contrib 的初始化 SQL 不需要删除 Dockerfile 中的 `FROM` 或 `COPY` 行，因为它本来就不是独立 pglayers 镜像层。
+如果现有 PostgreSQL 数据库已经安装了该扩展，还需要先在每个数据库中检查依赖并执行 `DROP EXTENSION IF EXISTS <extension_name>;`，再部署新配置。与 pglayers 插件不同，移除 contrib 的初始化 SQL 不需要删除 Dockerfile 中的 `FROM` 或 `COPY` 行，因为它本来就不是独立 pglayers 镜像层。
 
 从 `01-contrib.sql` 删除一行只会阻止未来空数据卷初始化时自动创建该扩展，不会从官方 PostgreSQL 镜像中卸载 contrib 文件，也不会自动卸载已有数据库里的扩展对象。
 
