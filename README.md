@@ -7,26 +7,14 @@
 ## 构建内容
 
 - PostgreSQL 官方镜像作为基础镜像。
-- 使用 pglayers 扩展层集成：
-  - `pgvector`
-  - `pg_cron`
-  - `pg_stat_monitor`
-- 启用 PostgreSQL contrib 扩展：
-  - `pgcrypto`
-  - `pg_stat_statements`
-  - `pg_trgm`
-  - `unaccent`
-  - `citext`
-- 通过 `preload.txt` 管理 PostgreSQL 启动时需要预加载的动态库。
-- 通过 `init/` 中的 SQL 文件在 PostgreSQL 官方入口脚本初始化空数据目录时创建扩展。
+- 使用 pglayers 的 `pgvector` 扩展层，为需要向量数据类型和相似度检索的应用提供支持。
+- 不自动创建数据库扩展；应用在自己的数据库中按需启用所需扩展。
 
 ## 仓库结构
 
 | 文件或目录 | 用途 |
 |---|---|
 | `Dockerfile` | 声明 PostgreSQL 基础镜像、pglayers 扩展层及扩展文件布局 |
-| `preload.txt` | `shared_preload_libraries` 的唯一维护入口 |
-| `init/` | 首次初始化数据库时执行的扩展创建 SQL |
 | `.github/workflows/docker-publish.yml` | 自动发现版本、检查上游 digest、构建并发布镜像 |
 | `.dockerignore` | 控制 Docker 构建上下文 |
 
@@ -34,30 +22,9 @@
 
 | 扩展 | 用途 | 启用方式 |
 |---|---|---|
-| pgvector | 向量数据类型与向量相似度检索 | 在目标数据库执行 `CREATE EXTENSION vector;` |
-| pg_cron | 在数据库内部执行定时任务 | 通过 `preload.txt` 预加载；目标数据库由 PostgreSQL 的 `cron.database_name` 参数决定 |
-| pg_stat_monitor | SQL 性能统计与监控 | 通过 `preload.txt` 预加载 |
-| pgcrypto | 加密、哈希及随机数据函数 | 由 `init/01-contrib.sql` 创建 |
-| pg_stat_statements | SQL 语句执行统计 | 由 `init/01-contrib.sql` 创建，并通过 `preload.txt` 预加载 |
-| pg_trgm | 三元组相似度与模糊检索 | 由 `init/01-contrib.sql` 创建 |
-| unaccent | 去除重音符号 | 由 `init/01-contrib.sql` 创建 |
-| citext | 不区分大小写的字符类型 | 由 `init/01-contrib.sql` 创建 |
+| pgvector | 向量数据类型与向量相似度检索 | 在需要该能力的应用数据库中按需执行 `CREATE EXTENSION vector;` |
 
-### 预加载配置
-
-`preload.txt` 当前内容：
-
-```text
-pg_cron,pg_stat_statements,pg_stat_monitor
-```
-
-只有明确要求在 PostgreSQL 启动阶段预加载的扩展库才应加入该文件。pglayers 镜像名、SQL 扩展名和动态库名可能不同，调整时应分别核对对应扩展的文档。
-
-### 初始化 SQL
-
-- `init/01-contrib.sql`：创建所需的 PostgreSQL contrib 扩展。
-- `init/01-extensions.sql`：创建第三方扩展。
-- 这些脚本由 PostgreSQL 官方入口脚本执行，只在数据目录首次初始化时运行；已有数据库不会因更新镜像而自动重新执行。
+本镜像只安装 `pgvector`，不在镜像构建或数据库首次启动时自动执行 `CREATE EXTENSION`。是否启用由具体应用及其数据库决定。
 
 ## GitHub Actions 配置
 
@@ -101,7 +68,7 @@ pg_cron,pg_stat_statements,pg_stat_monitor
 
 ## 自动构建与发布规则
 
-- **代码变更触发**：推送到 `main` 且变更涉及 `Dockerfile`、`.dockerignore`、`preload.txt`、`init/**` 或工作流文件时，启动构建流程。
+- **代码变更触发**：推送到 `main` 且变更涉及 `Dockerfile`、`.dockerignore` 或工作流文件时，启动构建流程。
 - **定时检查**：工作流按每周计划运行，检查 PostgreSQL 官方基础镜像和 Dockerfile 中声明的 pglayers 插件层 digest。
 - **版本选择**：默认自动选择最新的 `KEEP_MAJORS` 个纯数字 PostgreSQL 官方 GA 大版本；手动输入可以指定其他仍存在的官方数字版本。
 - **按需构建**：根据上游 digest 与成功构建后的基线判断是否需要构建；只有成功推送的版本才会更新对应基线。
@@ -125,9 +92,8 @@ pg_cron,pg_stat_statements,pg_stat_monitor
 1. 在 `Dockerfile` 中新增或移除对应的 pglayers `FROM` stage。
 2. 在最终构建阶段同步新增或移除对应的 `COPY --from`。
 3. 核对扩展层是否支持目标 PostgreSQL 大版本和构建平台。
-4. 如扩展要求启动预加载，将正确的动态库名加入 `preload.txt`。
-5. 如需在首次初始化时创建扩展，同步调整 `init/` 中的 SQL。
-6. 确认 GitHub Actions 能从 Dockerfile 中解析插件清单，不要在工作流中维护第二份插件列表。
+4. 不要在镜像中自动执行 `CREATE EXTENSION`；由应用在自己的数据库中按需启用。
+5. 确认 GitHub Actions 能从 Dockerfile 中解析插件清单，不要在工作流中维护第二份插件列表。
 
 ### PostgreSQL 版本兼容
 
