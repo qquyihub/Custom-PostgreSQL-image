@@ -189,13 +189,13 @@ DROP TABLE IF EXISTS vector_test;
 
 ### 上游镜像 digest 固定
 
-Dockerfile 不再直接引用可变的 postgres:<major> 或 ghcr.io/pglayers/pgx-pgvector:<major> 标签。构建计划先解析基础镜像和 pgvector 扩展层的 manifest digest，再把完整的 镜像名:标签@sha256:... 引用作为构建参数传入 Dockerfile。构建计划也会解析 moby/buildkit:buildx-stable-1、tonistiigi/binfmt:latest 和 docker/buildkit-syft-scanner:stable-1 的顶层 digest，并让该次工作流的所有构建 job 共用固定 digest；这些 tag 只用于解析 digest，不会直接作为实际构建依赖。Buildx CLI 固定为 v0.39.1。
+Dockerfile 不再直接引用可变的 postgres:<major> 或 ghcr.io/pglayers/pgx-pgvector:<major> 标签。构建计划按每个大版本分别解析基础镜像和 Dockerfile 声明的全部扩展层 manifest digest，再把完整的 镜像名:标签@sha256:... 引用作为构建参数传入 Dockerfile。构建计划也会解析 moby/buildkit:buildx-stable-1、tonistiigi/binfmt:latest 和 docker/buildkit-syft-scanner:stable-1 的顶层 digest，并让该次工作流的所有构建 job 共用固定 digest；这些 tag 只用于解析 digest，不会直接作为实际构建依赖。Buildx CLI 固定为 v0.39.1。
 
 CHECK_BASE_IMAGE=false 仅表示不把基础镜像 digest 变化作为定时构建触发条件；实际构建仍使用本轮解析出的 digest。
 
 ### 发布前集成测试
 
-工作流会对 BUILD_PLATFORMS 中的每个目标架构分别构建最终镜像，检查 PostgreSQL 实际大版本和 pgvector 扩展控制文件，启动临时数据库并执行 CREATE EXTENSION vector、向量写入、相似度查询和 HNSW 索引测试。随后使用独立临时数据卷执行 pgbench 并发事务测试、两次停止/启动、删除并重建容器，确认数据卷中的测试数据仍可读取。任一架构构建、漏洞扫描、扩展测试、并发事务、重启或数据持久化测试失败，该版本不会推送到 Docker Hub。
+工作流会对每个 PostgreSQL 大版本分别构建最终镜像，检查 PostgreSQL 实际大版本和 Dockerfile 中全部 pglayers 扩展层的 control 文件，启动临时数据库并逐一执行 CREATE EXTENSION；pgvector 还会执行向量写入、相似度查询和 HNSW 索引测试。随后使用独立临时数据卷执行 pgbench 并发事务测试、两次停止/启动、删除并重建容器，确认数据卷中的测试数据仍可读取。任一大版本的构建、漏洞扫描、扩展测试、并发事务、重启或数据持久化测试失败，只阻止该大版本推送，不影响其他通过验证的大版本。
 
 ### SBOM、构建证明与签名
 
@@ -211,57 +211,34 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https
 
 签名绑定不可变 digest，而不是可变的 pg18 标签。镜像更新后应使用新 digest 验证。
 
-## 已发布镜像检查
+## 发布前扩展检查与独立发布
 
-仓库新增 `PostgreSQL Image Audit` 工作流，用于检查**已经推送到 Docker Hub 的镜像实物**，不只检查 Dockerfile 或上游扩展层。
+本仓库**只检查本次准备发布的版本**，不会因为本次构建而重新审计 Docker Hub 上以前发布的历史标签。历史镜像由其发布时对应的检查记录负责。
 
-### 自动检查时机
+### 按 PostgreSQL 大版本独立检查
 
-- **每日定时检查**：每天 UTC 04:17 分页读取 Docker Hub 仓库的全部已发布标签，并逐个审计；不会只检查某一个 PostgreSQL 大版本。
-- **发布后检查**：`PostgreSQL Image` 工作流成功完成后，自动重新发现并审计 Docker Hub 当前存在的全部标签，包括滚动标签、日期快照标签和通过手动构建发布的自定义标签。
-- **手动检查**：进入 **Actions → PostgreSQL Image Audit → Run workflow**。将 `image_tag` 留空可审计全部已发布标签；填写具体标签（例如 `pg18` 或某个日期快照标签）时只审计该标签。
+- 工作流从 Dockerfile 的所有 `pglayer_<name>` stage 自动读取本次需要的扩展层清单，不在 GitHub Actions 中维护第二份扩展列表。
+- 对每个 PostgreSQL 大版本，分别解析官方基础镜像和全部 pglayers 扩展层的 manifest digest，并固定 digest 构建。
+- 如果某个大版本缺少官方基础镜像或任意一个所需扩展层，只将该大版本标记为跳过，不会阻断其他大版本。
+- 每个大版本单独构建最终镜像、执行漏洞与敏感信息扫描、启动临时数据库，并自动读取镜像内记录的扩展 control 文件。
+- 对每个发现的扩展，检查 `pg_available_extensions`，实际执行 `CREATE EXTENSION` 并读取已安装扩展版本。若扩展无法创建，该大版本不会推送。
+- 对 pgvector 额外执行向量写入、相似度查询和 HNSW 索引测试；其他新增扩展至少必须通过真实的数据库创建/加载检查。
+- 通过验证的大版本独立推送自己的滚动标签和日期快照。某个大版本失败不会阻止其他通过验证的大版本推送。
+- Pull Request 只执行构建、扫描和数据库功能验证，不推送 Docker Hub 镜像。
 
-发现阶段会分页读取 Registry 标签；如果仓库没有返回任何标签，工作流直接失败，不会把空矩阵当作审计成功。每个标签均按其实际解析出的不可变 digest 执行检查。
+### 检查范围和结果
 
-### 发布前强制门禁
-
-每个 PostgreSQL 大版本在推送 Docker Hub 前，必须先通过 `validate_image` 矩阵。该矩阵会按 `BUILD_PLATFORMS` 中的每个目标架构，使用本轮固定 digest 的官方 PostgreSQL 基础镜像和 pglayers pgvector 层构建最终镜像，并在本地启动临时数据库验证：
-
-- PostgreSQL 实际大版本与目标版本一致。
-- `pg_available_extensions` 能发现 `vector`。
-- `CREATE EXTENSION vector` 成功，且能读取扩展版本。
-- 创建向量表、写入向量数据、执行相似度查询成功。
-- 创建 HNSW 索引成功。
-- pgbench 并发事务、两次停止/启动和数据卷重建验证成功。
-- Trivy 漏洞与敏感信息门禁通过。
-
-`build-push` 依赖整个 `validate_image` 矩阵成功。任意一个待发布 PostgreSQL 大版本或目标架构的构建、扩展功能、稳定性或扫描检查失败，本次正式镜像推送 job 不会执行。当前 Dockerfile 声明的唯一扩展是 pgvector；后续新增扩展时，必须同步增加对应的实际功能测试，不能仅检查文件存在。
-
-### 检查项目
-
-| 检查项目 | 检查内容 |
+| 场景 | 处理方式 |
 |---|---|
-| 镜像身份 | Docker Registry manifest、digest、操作系统、CPU 架构、创建时间 |
-| 镜像配置 | 镜像环境变量、声明的数据卷、`PGDATA` 和 PostgreSQL 数据目录 |
-| PostgreSQL 版本 | 实际执行 `postgres --version`，并核对标签对应的大版本 |
-| 软件包 | Debian 软件包名称和版本清单 |
-| 扩展文件 | 检查 `vector.control`、`vector.so` 是否存在，并确认 PostgreSQL 能发现和加载 pgvector |
-| 漏洞与敏感信息 | 使用 Trivy 检查 HIGH、CRITICAL 漏洞和镜像中的敏感信息 |
-| SBOM 与签名 | 生成 CycloneDX 软件物料清单，并验证镜像 Cosign 签名和 SBOM attestation |
-| 实际运行 | 启动一次性 PostgreSQL 容器，检查数据库就绪状态，创建 pgvector 扩展、执行向量查询并创建 HNSW 索引 |
+| PG19 所需扩展全部存在且功能测试通过 | 推送 PG19 |
+| PG18 缺少任意一个所需扩展层 | 只跳过 PG18 |
+| PG17 扩展文件存在，但 `CREATE EXTENSION` 失败 | 只阻止 PG17 推送 |
+| 一个大版本失败，其他大版本通过 | 其他通过验证的版本仍然推送 |
+| 本次没有任何版本满足条件 | 不推送任何版本 |
 
-### 查看检查报告
+工作流会为每个大版本上传独立的验证报告，包含镜像构建日志、Trivy 扫描结果、扩展创建结果、数据库功能测试、pgbench 和数据卷稳定性测试。发布后的漏洞扫描、SBOM 和 Cosign 签名也在该版本自己的发布任务中按不可变 digest 执行。
 
-1. 打开 GitHub 仓库的 **Actions** 页面。
-2. 进入 **PostgreSQL Image Audit** 工作流，选择对应运行记录。
-3. 在运行记录页面的 **Artifacts** 区域下载 `postgres-image-audit` 开头的检查报告。
-4. 报告包含镜像 manifest、digest、镜像配置、软件包清单、扩展文件、Trivy 扫描结果、CycloneDX SBOM、Cosign 签名与 attestation 验证结果、数据库启动日志和 pgvector 实际运行测试结果。
-
-检查报告按标签分别保存并保留 30 天。该工作流扫描 Docker Hub 当前全部已发布标签；任一标签发现不符合门禁的 HIGH 或 CRITICAL 漏洞、签名/SBOM 验证失败、pgvector 文件缺失、扩展不可创建或功能测试失败，整体审计工作流会失败。构建发布流程另有逐 PostgreSQL 大版本、逐目标架构的发布前漏洞门禁和 pgvector 集成测试。
-
-### 当前扩展范围说明
-
-当前仓库的 Dockerfile 只集成 `pgvector`，没有声明 PostGIS 扩展层。因此，即使 Docker Hub 镜像仓库名称中包含 `postgis`，也不能据此认为镜像包含 PostGIS。扩展完整性验证以 Dockerfile 声明的扩展层为准；当前唯一需要集成和强制验证的第三方扩展是 pgvector。
+当前 Dockerfile 集成 pgvector。后续新增扩展时，只要按下方约定增加 pglayers stage 和 COPY，工作流就会自动发现该层的 control 文件，并在各个大版本中逐个验证。若扩展需要额外运行配置（例如 `shared_preload_libraries`），仍需按该扩展的官方文档补充配置；自动创建测试失败时，该大版本会被安全地跳过。
 
 ## 修改与维护约定
 
@@ -312,9 +289,9 @@ COPY --from=pglayer_<extension> / /tmp/pglayers/<extension>/
 
 - 更新 README 的“已集成扩展”表格，写明扩展用途和数据库启用方式。
 - 检查 GitHub Actions 是否仍能从 Dockerfile 的 `pglayer_<extension>` stage alias 中解析所有 pglayers 插件层；不要在工作流中维护第二份插件列表。
-- 在 `validate_image` 和 `build-push` 两个 job 的 Docker 构建参数中，都加入对应的 `<EXTENSION>_IMAGE` 参数。构建计划会自动生成对应的带 digest 镜像引用，不能把可变 tag 直接传给 Dockerfile。
+- 无需在 GitHub Actions 中维护扩展列表或手动添加构建参数。工作流会根据 `pglayer_<extension>` stage 自动生成 `<EXTENSION>_IMAGE` 构建参数，并传入对应的带 digest 镜像引用。
 - 至少检查 Dockerfile 语法，并对新增扩展涉及的 PostgreSQL 版本和目标架构执行实际镜像构建。
-- 构建后进入测试数据库，按扩展官方文档执行对应的 `CREATE EXTENSION` 命令，并验证扩展功能。
+- Dockerfile 安装阶段会自动收集所有新增扩展层提供的 `.control` 文件；发布前工作流会逐一执行 `CREATE EXTENSION` 并检查安装结果。对于有专属功能的扩展，还应在工作流中增加相应的功能测试。
 
 #### 6. 移除扩展
 
