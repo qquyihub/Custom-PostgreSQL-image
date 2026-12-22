@@ -1,6 +1,6 @@
 services:
   db:
-    image: ${DOCKERHUB_USERNAME:?请设置 Docker Hub 命名空间}/${IMAGE_NAME:-uyihub-postgis}:${IMAGE_TAG:-pg19}
+    image: ${DOCKERHUB_USERNAME:?请设置 Docker Hub 命名空间}/${IMAGE_NAME:?请设置镜像仓库名称}:${IMAGE_TAG:-pg19}
     platform: ${DOCKER_PLATFORM:-linux/amd64}
     container_name: ${CONTAINER_NAME:-postgres}
     restart: unless-stopped
