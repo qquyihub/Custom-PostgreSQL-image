@@ -587,9 +587,11 @@ jobs:
               -c "INSERT INTO image_stability_probe VALUES (1, 'volume-data-survives-restart');" \
               | tee "validation-results/runtime-${safe_platform}.txt"
 
-            PGPASSWORD='AuditOnly_ChangeMe_2026' pgbench -i -s 1 -h 127.0.0.1 -U postgres postgres \
+            docker exec -e PGPASSWORD='AuditOnly_ChangeMe_2026' "${container}" \
+              pgbench -i -s 1 -h 127.0.0.1 -U postgres postgres \
               2>&1 | tee "validation-results/pgbench-init-${safe_platform}.log"
-            PGPASSWORD='AuditOnly_ChangeMe_2026' pgbench -c 5 -j 2 -t 50 -P 10 -h 127.0.0.1 -U postgres postgres \
+            docker exec -e PGPASSWORD='AuditOnly_ChangeMe_2026' "${container}" \
+              pgbench -c 5 -j 2 -t 50 -P 10 -h 127.0.0.1 -U postgres postgres \
               2>&1 | tee "validation-results/pgbench-run-${safe_platform}.log"
 
             for cycle in 1 2; do
