@@ -754,7 +754,7 @@ jobs:
       # 双标签：滚动 pg<major> 每次覆盖；日期快照只在不存在时创建；自定义别名按需附加。
       - name: 生成镜像标签与 OCI 元数据
         id: meta
-        uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
           tags: |
