@@ -99,7 +99,7 @@ COPY --from=pglayer_example / /tmp/pglayers/example/
 - `init/01-contrib.sql` 和 `init/01-extensions.sql` 由官方 entrypoint 在**空数据目录首次初始化时**执行。
 - `CREATE EXTENSION` 是按数据库执行的；初始化脚本所在数据库之外的业务数据库，需要分别执行对应 SQL。
 - 已有数据卷不会因为新镜像包含更新后的 `init/` 文件而重新执行初始化脚本。
-- `postgresql.conf.sample` 的变化不会自动覆盖已有数据目录中已生成的 `postgresql.conf`。为已有 部署环境 数据卷新增 preload 或 PG18+ 扩展搜索路径时，必须检查并更新实际生效配置，再按需重启。
+- `postgresql.conf.sample` 的变化不会自动覆盖已有数据目录中已生成的 `postgresql.conf`。为已有数据卷新增 preload 或 PG18+ 扩展搜索路径时，必须检查并更新实际生效配置，再按需重启。
 - `pg_cron` 专用配置只能在仍保留 pg_cron 插件时保留；移除 pg_cron 时同步检查 `cron.database_name`、`cron.host` 等专属设置。
 
 ## 6. GitHub Actions 工作流不变量
@@ -155,7 +155,7 @@ COPY --from=pglayer_example / /tmp/pglayers/example/
 
 ## 7. 运行与数据安全约束
 
-- `docker-compose.yml` 只能引用已发布镜像，例如 `${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}`；部署环境 操作是 `docker compose pull` 和 `docker compose up -d`，不要要求 部署环境 执行 `docker build`。
+- `docker-compose.yml` 只能引用已发布镜像，例如 `${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}`；部署操作是 `docker compose pull` 和 `docker compose up -d`，不要要求 部署环境执行 `docker build`。
 - 数据必须使用持久化 named volume 或用户明确配置的持久化挂载。
 - 同一 PostgreSQL 大版本的小版本/扩展镜像更新通常沿用原数据卷；不得建议用 `docker compose down -v` 作为日常更新方式。
 - PG18+ 官方镜像使用 `/var/lib/postgresql` 作为卷挂载根路径；PG17 及以前使用 `/var/lib/postgresql/data`。修改 `PGDATA_MOUNT` 时必须与目标大版本匹配。
@@ -169,7 +169,7 @@ COPY --from=pglayer_example / /tmp/pglayers/example/
 
 1. 先检查 `git status --short`，不得覆盖或丢弃用户已有未提交修改。
 2. 阅读本文件、`README.md`、目标实现文件；修改 workflow 时必须阅读完整 workflow，不要只看片段。
-3. 先确认变更影响的链路：Dockerfile、插件清单解析、digest 检测、build matrix、标签、cleanup、部署环境 配置、README。
+3. 先确认变更影响的链路：Dockerfile、插件清单解析、digest 检测、build matrix、标签、cleanup、部署配置、README。
 4. 保持最小改动，不要为了局部需求重写整个 workflow 或改变标签契约。
 5. 新增/删除插件时同步更新 Dockerfile、`preload.txt`（仅在需要 preload 时）、相应 init SQL、插件专属配置和 README。
 6. 修改工作流时，确保所有 `GITHUB_OUTPUT` / `GITHUB_ENV` 的值正确转义，外部输入通过 `env` 传递，不直接拼接进 shell 源代码；使用 `set -Eeuo pipefail` 并处理分页/API 失败。
@@ -214,4 +214,4 @@ docker buildx build --platform linux/amd64 --build-arg PG_MAJOR=19 --progress=pl
 
 ### 最终汇报
 
-说明：修改了哪些文件、行为变化、实际执行过的验证、未执行的端到端步骤，以及用户后续需要完成的 GitHub/部署环境 操作。
+说明：修改了哪些文件、行为变化、实际执行过的验证、未执行的端到端步骤，以及用户后续需要完成的 GitHub/部署环境操作。
