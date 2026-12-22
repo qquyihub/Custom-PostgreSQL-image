@@ -1,24 +1,24 @@
 services:
   db:
-    image: \${DOCKERHUB_USERNAME:?请设置 Docker Hub 命名空间}/\${IMAGE_NAME:-uyihub-postgis}:\${IMAGE_TAG:-pg19}
-    platform: \${DOCKER_PLATFORM:-linux/amd64}
-    container_name: \${CONTAINER_NAME:-postgres}
+    image: ${DOCKERHUB_USERNAME:?请设置 Docker Hub 命名空间}/${IMAGE_NAME:-uyihub-postgis}:${IMAGE_TAG:-pg19}
+    platform: ${DOCKER_PLATFORM:-linux/amd64}
+    container_name: ${CONTAINER_NAME:-postgres}
     restart: unless-stopped
     environment:
-      POSTGRES_USER: \${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: \${POSTGRES_PASSWORD:?请设置数据库强密码}
-      POSTGRES_DB: \${POSTGRES_DB:-postgres}
-      TZ: \${TZ:-UTC}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请设置数据库强密码}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      TZ: ${TZ:-UTC}
     # pg_cron 的目标数据库与 POSTGRES_DB 保持一致。
-    command: ["postgres", "-c", "cron.database_name=\${POSTGRES_DB:-postgres}"]
+    command: ["postgres", "-c", "cron.database_name=${POSTGRES_DB:-postgres}"]
     ports:
-      - "\${POSTGRES_BIND_ADDRESS:-127.0.0.1}:\${POSTGRES_PORT:-5432}:5432"
+      - "${POSTGRES_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - postgres_data:\${PGDATA_MOUNT:-/var/lib/postgresql}
-    shm_size: \${SHM_SIZE:-256mb}
-    stop_grace_period: \${STOP_GRACE_PERIOD:-1m}
+      - postgres_data:${PGDATA_MOUNT:-/var/lib/postgresql}
+    shm_size: ${SHM_SIZE:-256mb}
+    stop_grace_period: ${STOP_GRACE_PERIOD:-1m}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \\"$$\{POSTGRES_USER\}\\" -d \\"$$\{POSTGRES_DB\}\\""]
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 10s
       timeout: 5s
       retries: 5
@@ -26,4 +26,4 @@ services:
 
 volumes:
   postgres_data:
-    name: \${POSTGRES_VOLUME_NAME:-postgres_data}
+    name: ${POSTGRES_VOLUME_NAME:-postgres_data}
