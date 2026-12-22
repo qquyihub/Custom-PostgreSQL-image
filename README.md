@@ -217,11 +217,25 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https
 
 ### 自动检查时机
 
-- **每日定时检查**：每天 UTC 04:17 检查 `pg18` 滚动标签。
-- **发布后检查**：`PostgreSQL Image` 工作流完成后，自动检查已发布的 `pg18` 标签。
-- **手动检查**：进入 **Actions → PostgreSQL Image Audit → Run workflow**，输入需要检查的标签，例如 `pg18`。
+- **每日定时检查**：每天 UTC 04:17 分页读取 Docker Hub 仓库的全部已发布标签，并逐个审计；不会只检查某一个 PostgreSQL 大版本。
+- **发布后检查**：`PostgreSQL Image` 工作流成功完成后，自动重新发现并审计 Docker Hub 当前存在的全部标签，包括滚动标签、日期快照标签和通过手动构建发布的自定义标签。
+- **手动检查**：进入 **Actions → PostgreSQL Image Audit → Run workflow**。将 `image_tag` 留空可审计全部已发布标签；填写具体标签（例如 `pg18` 或某个日期快照标签）时只审计该标签。
 
-手动输入只接受 `pg<数字>` 格式。当前默认目标为 PostgreSQL 18。
+发现阶段会分页读取 Registry 标签；如果仓库没有返回任何标签，工作流直接失败，不会把空矩阵当作审计成功。每个标签均按其实际解析出的不可变 digest 执行检查。
+
+### 发布前强制门禁
+
+每个 PostgreSQL 大版本在推送 Docker Hub 前，必须先通过 `validate_image` 矩阵。该矩阵会按 `BUILD_PLATFORMS` 中的每个目标架构，使用本轮固定 digest 的官方 PostgreSQL 基础镜像和 pglayers pgvector 层构建最终镜像，并在本地启动临时数据库验证：
+
+- PostgreSQL 实际大版本与目标版本一致。
+- `pg_available_extensions` 能发现 `vector`。
+- `CREATE EXTENSION vector` 成功，且能读取扩展版本。
+- 创建向量表、写入向量数据、执行相似度查询成功。
+- 创建 HNSW 索引成功。
+- pgbench 并发事务、两次停止/启动和数据卷重建验证成功。
+- Trivy 漏洞与敏感信息门禁通过。
+
+`build-push` 依赖整个 `validate_image` 矩阵成功。任意一个待发布 PostgreSQL 大版本或目标架构的构建、扩展功能、稳定性或扫描检查失败，本次正式镜像推送 job 不会执行。当前 Dockerfile 声明的唯一扩展是 pgvector；后续新增扩展时，必须同步增加对应的实际功能测试，不能仅检查文件存在。
 
 ### 检查项目
 
@@ -243,7 +257,7 @@ cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https
 3. 在运行记录页面的 **Artifacts** 区域下载 `postgres-image-audit` 开头的检查报告。
 4. 报告包含镜像 manifest、digest、镜像配置、软件包清单、扩展文件、Trivy 扫描结果、CycloneDX SBOM、Cosign 签名与 attestation 验证结果、数据库启动日志和 pgvector 实际运行测试结果。
 
-检查报告保留 30 天。该工作流扫描已发布镜像；发现 HIGH 或 CRITICAL 漏洞时审计工作流会失败。构建发布流程另有发布前漏洞门禁和逐架构集成测试。
+检查报告按标签分别保存并保留 30 天。该工作流扫描 Docker Hub 当前全部已发布标签；任一标签发现不符合门禁的 HIGH 或 CRITICAL 漏洞、签名/SBOM 验证失败、pgvector 文件缺失、扩展不可创建或功能测试失败，整体审计工作流会失败。构建发布流程另有逐 PostgreSQL 大版本、逐目标架构的发布前漏洞门禁和 pgvector 集成测试。
 
 ### 当前扩展范围说明
 
