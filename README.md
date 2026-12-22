@@ -31,7 +31,7 @@
 
 | 文件 | 面向对象 | 内容职责 |
 |---|---|---|
-| `AGENTS.md` | 所有 AI 编码代理（Claude Code、Codex、Cursor、Copilot Agent 等） | 项目架构、文件单一真源、Dockerfile/扩展布局约束、版本与标签不变量、digest/缓存/快照规则、部署环境 数据安全、通用验证要求 |
+| `AGENTS.md` | 所有 AI 编码代理（Claude Code、Codex、Cursor、Copilot Agent 等） | 项目架构、文件单一真源、Dockerfile/扩展布局约束、版本与标签不变量、digest/缓存/快照规则、部署数据安全、通用验证要求 |
 | `CLAUDE.md` | Claude Code | Claude Code 开始任务的读取顺序、任务到文件的路由表、插件修改步骤、workflow 专项检查清单、验证与文档同步流程 |
 
 **使用要求：** Claude Code 开始任务时先阅读 `AGENTS.md`，再阅读 `CLAUDE.md`；其他编码代理至少阅读 `AGENTS.md`。如果实现与文档出现不一致，先检查当前 Dockerfile、workflow 和 Compose 的真实行为，再修正文档，不要按过时说明继续修改。
