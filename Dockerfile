@@ -47,8 +47,6 @@ RUN set -eux; \
         done; \
     fi; \
     mkdir -p /usr/local/share; \
-    # PG17 layers use versioned paths (e.g. usr/share/postgresql/17/extension),\
-    # while PG18+ layers use share/extension under the isolated layer root.\
-    find /tmp/pglayers -type f -name '*.control' -printf '%f\\n' | sed 's/\\.control$//' | sort -u > /usr/local/share/pglayers-extensions.txt; \\
+    find /tmp/pglayers -type f -name '*.control' -printf '%f\n' | sed 's/\.control$//' | sort -u > /usr/local/share/pglayers-extensions.txt; \
     if [ ! -s /usr/local/share/pglayers-extensions.txt ]; then echo "ERROR: pglayers 层未提供任何扩展 control 文件。" >&2; exit 1; fi; \
     rm -rf /tmp/pglayers
