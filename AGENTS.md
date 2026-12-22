@@ -106,7 +106,18 @@ stage alias、构建参数和临时目录中的 layer 名称必须一一对应�
 ```bash
 git diff --check
 actionlint .github/workflows/docker-publish.yml
-docker buildx build --platform linux/amd64 --build-arg PG_MAJOR=19 .
+# 单平台本地构建（将两个 digest 占位符替换为构建计划解析出的真实 sha256）
+docker buildx build --platform linux/amd64 --load \
+  --build-arg PG_MAJOR=19 \
+  --build-arg PG_BASE_IMAGE='postgres:19@sha256:<官方基础镜像digest>' \
+  --build-arg PGVECTOR_IMAGE='ghcr.io/pglayers/pgx-pgvector:19@sha256:<扩展层digest>' .
+
+# 多平台本地构建（多平台结果不能使用 --load，使用 OCI 输出）
+docker buildx build --platform linux/amd64,linux/arm64 \
+  --build-arg PG_MAJOR=19 \
+  --build-arg PG_BASE_IMAGE='postgres:19@sha256:<官方基础镜像digest>' \
+  --build-arg PGVECTOR_IMAGE='ghcr.io/pglayers/pgx-pgvector:19@sha256:<扩展层digest>' \
+  --output type=oci,dest=/tmp/postgres-pg19.oci .
 ```
 
 - 未实际执行的验证不得报告为通过；未完成构建或推送时不得声称镜像已发布。
