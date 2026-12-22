@@ -469,7 +469,7 @@ jobs:
             echo "- **本次活跃滚动矩阵：** \`${ACTIVE_MAJORS[*]}\`"
             echo "- **本次计划检查/构建版本：** \`${CANDIDATE_MAJORS[*]}\`"
             echo "- **本轮快照保留管理版本：** \`${CLEANUP_MAJORS[*]}\`"
-            echo "- **自定义标签映射：** \`${custom_tags:-无}\`"
+            echo "- **自定义标签后缀：** \`${custom_tags:-无}\`"
             echo "- **本次统一快照日期（${SNAPSHOT_TIMEZONE}）：** \`${SNAPSHOT_DATE}\`"
             echo "- **CHECK_BASE_IMAGE：** \`${CHECK_BASE_IMAGE}\`"
             echo
