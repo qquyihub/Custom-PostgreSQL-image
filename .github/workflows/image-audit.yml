@@ -203,7 +203,7 @@ jobs:
             echo "- **预期 PostgreSQL 大版本：** `${EXPECTED_MAJOR}`"
             echo "- **检查时间：** `$(date -u '+%Y-%m-%d %H:%M:%S UTC')`"
             echo
-            echo "本次检查包括：manifest digest 与平台、镜像配置和 PGDATA、Debian 软件包、扩展文件、Trivy HIGH/CRITICAL 漏洞与敏感信息扫描、CycloneDX SBOM，以及临时数据库启动和 pgvector/HNSW 实际运行测试。"
+            echo "本次检查包括：manifest digest 与平台、镜像配置和 PGDATA、Debian 软件包、扩展文件、Cosign 镜像签名和 CycloneDX SBOM attestation 验证、Trivy HIGH/CRITICAL 漏洞与敏感信息扫描、CycloneDX SBOM，以及临时数据库启动和 pgvector/HNSW 实际运行测试。"
             echo
             echo "详细输出保存在本次工作流的 `postgres-image-audit` artifact 中。"
             echo
