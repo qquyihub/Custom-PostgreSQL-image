@@ -148,7 +148,7 @@ DROP TABLE IF EXISTS vector_test;
 | `CHECK_BASE_IMAGE` | 否 | `true` | 是否将 PostgreSQL 官方基础镜像 digest 变化纳入构建检查，填写 `true` 或 `false`。 |
 | `DELETE_RETIRED_MAJORS` | 否 | `true` | 是否清理已退出自动跟踪范围的大版本日期快照，填写 `true` 或 `false`；不会删除已有的 `pg<版本号>` 滚动标签。 |
 | `SNAPSHOT_TIMEZONE` | 否 | `Asia/Shanghai` | 日期快照标签使用的 IANA 时区，例如 `Asia/Shanghai`、`Asia/Tokyo` 或 `UTC`。 |
-| `BUILD_PLATFORMS` | 否 | `linux/amd64` | Docker Buildx 构建平台。单个平台示例：`linux/amd64`；多平台使用英文逗号分隔，例如 `linux/amd64,linux/arm64`。需确保基础镜像和所有扩展层均支持目标架构。 |
+| `BUILD_PLATFORMS` | 否 | `linux/amd64,linux/arm64` | Docker Buildx 构建平台。默认同时构建 `linux/amd64` 和 `linux/arm64`，发布为同一个多平台镜像标签；如需单平台镜像，将变量设为 `linux/amd64` 或 `linux/arm64`。仅支持这三种精确取值，且基础镜像与所有扩展层都必须支持所选架构。 |
 
 除 `IMAGE_NAME` 外，其余变量均可省略，工作流会采用表中默认值。布尔值使用小写 `true` 或 `false`，数量使用正整数。修改变量后，新启动的工作流会读取新值。
 
@@ -169,7 +169,8 @@ DROP TABLE IF EXISTS vector_test;
 - **按需构建**：根据上游 digest 与成功构建后的基线判断是否需要构建；只有成功推送的版本才会更新对应基线。
 - **并发控制**：同一时间避免多个工作流竞争同一个日期快照标签。
 - **构建缓存**：验证构建与正式推送构建共享按 PostgreSQL 大版本隔离的 BuildKit 缓存，减少同一运行中的重复编译。
-- **按需初始化 QEMU**：默认仅构建 `linux/amd64` 时跳过 QEMU；配置非原生架构时再启用。
+- **多平台默认构建**：未设置 `BUILD_PLATFORMS` 时同时构建 `linux/amd64,linux/arm64`；可通过 Repository variable 将其覆盖为 `linux/amd64` 或 `linux/arm64`，以发布单平台镜像。工作流会校验变量值，拒绝不支持的平台组合。
+- **按需初始化 QEMU**：仅构建 `linux/amd64` 时跳过 QEMU；构建包含 `linux/arm64` 时自动启用 QEMU，以便在 amd64 GitHub Runner 上验证 ARM64 镜像。
 - **扫描工具复用**：每个大版本 job 只安装一次 Trivy，发布后复用同一二进制执行最终镜像扫描。
 - **快照清理**：按 `KEEP_SNAPSHOTS` 保留活跃大版本的日期快照；可通过 `DELETE_RETIRED_MAJORS` 控制是否清理退出跟踪范围的日期快照。
 
@@ -311,11 +312,23 @@ COPY --from=pglayer_<extension> / /tmp/pglayers/<extension>/
 
 ## 使用已发布镜像
 
-镜像构建成功后会发布到 Docker Hub。可在需要使用镜像的环境中拉取对应标签，例如：
+默认发布的 `pg<版本号>`、日期快照和自定义标签均为同一个多平台镜像清单。Docker 在拉取时会根据当前主机架构自动选择匹配的 `linux/amd64` 或 `linux/arm64` 镜像，不需要用户手动判断架构。
+
+镜像构建成功后会发布到 Docker Hub。可在需要使用镜像的环境中直接拉取对应标签，例如：
 
 ```bash
 docker pull <DOCKERHUB_USERNAME>/<IMAGE_NAME>:pg19
 ```
+
+如需显式指定平台，也可以使用：
+
+```bash
+docker pull --platform linux/amd64 <DOCKERHUB_USERNAME>/<IMAGE_NAME>:pg19
+
+docker pull --platform linux/arm64 <DOCKERHUB_USERNAME>/<IMAGE_NAME>:pg19
+```
+
+如果将 Repository variable `BUILD_PLATFORMS` 设置为单个平台，则该次发布的标签只包含所选架构；在不匹配的设备上拉取时，Docker 会提示没有对应平台的镜像。将变量恢复为 `linux/amd64,linux/arm64` 或删除该变量，即恢复默认多平台构建。
 
 将占位符替换为实际 Docker Hub 命名空间和镜像仓库名。容器启动、数据库运行参数、数据持久化及数据迁移由镜像使用方根据自己的运行环境单独管理，不属于本仓库的构建流程。
 
