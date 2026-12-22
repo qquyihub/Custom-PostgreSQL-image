@@ -15,7 +15,7 @@
 | 文件或目录 | 用途 |
 |---|---|
 | `Dockerfile` | 声明 PostgreSQL 基础镜像、pglayers 扩展层及扩展文件布局 |
-| `.github/workflows/docker-publish.yml` | 自动发现版本、检查上游 digest、构建并发布镜像 |
+| `.github/workflows/docker-publish.yml` | 自动发现版本、检查上游 digest、构建并发布镜像 |\n| `.github/workflows/image-audit.yml` | 检查已发布镜像的 digest、软件包、漏洞、SBOM 和运行兼容性 |
 | `.dockerignore` | 控制 Docker 构建上下文 |
 
 ## 已集成扩展
@@ -174,6 +174,44 @@ DROP TABLE IF EXISTS vector_test;
 | 自定义标签 | `pg19-staging` | 通过手动运行参数 `custom_tags` 添加 |
 
 日期快照是镜像版本标识，不是数据库备份，也不包含数据库运行时产生的数据。
+
+## 已发布镜像检查
+
+仓库新增 `PostgreSQL Image Audit` 工作流，用于检查**已经推送到 Docker Hub 的镜像实物**，不只检查 Dockerfile 或上游扩展层。
+
+### 自动检查时机
+
+- **每日定时检查**：每天 UTC 04:17 检查 `pg18` 滚动标签。
+- **发布后检查**：`PostgreSQL Image` 工作流完成后，自动检查已发布的 `pg18` 标签。
+- **手动检查**：进入 **Actions → PostgreSQL Image Audit → Run workflow**，输入需要检查的标签，例如 `pg18`。
+
+手动输入只接受 `pg<数字>` 格式。当前默认目标为 PostgreSQL 18。
+
+### 检查项目
+
+| 检查项目 | 检查内容 |
+|---|---|
+| 镜像身份 | Docker Registry manifest、digest、操作系统、CPU 架构、创建时间 |
+| 镜像配置 | 镜像环境变量、声明的数据卷、`PGDATA` 和 PostgreSQL 数据目录 |
+| PostgreSQL 版本 | 实际执行 `postgres --version`，并核对标签对应的大版本 |
+| 软件包 | Debian 软件包名称和版本清单 |
+| 扩展文件 | 检查 `vector.control`、`vector.so`、PostGIS 控制文件及动态库是否存在 |
+| 漏洞与敏感信息 | 使用 Trivy 检查 HIGH、CRITICAL 漏洞和镜像中的敏感信息 |
+| SBOM | 生成 CycloneDX 格式的软件物料清单 |
+| 实际运行 | 启动一次性 PostgreSQL 容器，检查数据库就绪状态，创建 pgvector 扩展、执行向量查询并创建 HNSW 索引 |
+
+### 查看检查报告
+
+1. 打开 GitHub 仓库的 **Actions** 页面。
+2. 进入 **PostgreSQL Image Audit** 工作流，选择对应运行记录。
+3. 在运行记录页面的 **Artifacts** 区域下载 `postgres-image-audit` 开头的检查报告。
+4. 报告包含镜像 manifest、digest、镜像配置、软件包清单、扩展文件、Trivy 扫描结果、CycloneDX SBOM、数据库启动日志和 pgvector 实际运行测试结果。
+
+检查报告保留 30 天。漏洞扫描会完整生成报告，但发现漏洞本身不会自动阻断工作流；镜像大版本不匹配、数据库无法启动或 pgvector 实际功能测试失败会使工作流失败。
+
+### 当前扩展范围说明
+
+当前仓库的 Dockerfile 只集成 `pgvector`，没有声明 PostGIS 扩展层。因此，即使 Docker Hub 镜像仓库名称中包含 `postgis`，也不能据此认为镜像包含 PostGIS。审计会检查并记录 PostGIS 文件和可用扩展情况，但当前强制验证的是 pgvector。
 
 ## 修改与维护约定
 
