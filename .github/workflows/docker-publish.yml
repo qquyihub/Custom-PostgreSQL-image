@@ -56,7 +56,7 @@ env:
   DELETE_RETIRED_MAJORS: ${{ vars.DELETE_RETIRED_MAJORS || 'true' }}
   # 日期快照时区与 Buildx 目标平台。
   SNAPSHOT_TIMEZONE: ${{ vars.SNAPSHOT_TIMEZONE || 'Asia/Shanghai' }}
-  BUILD_PLATFORMS: ${{ vars.BUILD_PLATFORMS || 'linux/amd64' }}
+  BUILD_PLATFORMS: ${{ vars.BUILD_PLATFORMS || 'linux/amd64,linux/arm64' }}
 
 jobs:
   plan:
@@ -123,8 +123,16 @@ jobs:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           IMAGE_NAME: ${{ vars.IMAGE_NAME }}
           EVENT_NAME: ${{ github.event_name }}
+          BUILD_PLATFORMS: ${{ vars.BUILD_PLATFORMS || 'linux/amd64,linux/arm64' }}
         run: |
           set -Eeuo pipefail
+          case "${BUILD_PLATFORMS}" in
+            linux/amd64|linux/arm64|linux/amd64,linux/arm64) ;;
+            *)
+              echo "::error::BUILD_PLATFORMS 仅支持 linux/amd64、linux/arm64 或 linux/amd64,linux/arm64。"
+              exit 1
+              ;;
+          esac
           if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${GITHUB_REF}" != "refs/heads/main" ]]; then
             echo "::error::安全策略要求只能从 main 分支手动运行镜像发布工作流。"
             exit 1
