@@ -828,7 +828,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.pg_major }}
           cache-to: type=gha,mode=max,scope=${{ matrix.pg_major }}
 
-删除重复安装 Trivy      - name: 扫描最终推送镜像并生成 CycloneDX SBOM
+      - name: 扫描最终推送镜像并生成 CycloneDX SBOM
         if: ${{ github.event_name != 'pull_request' }}
         id: final-audit
         shell: bash
