@@ -61,7 +61,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          docker pull "${IMAGE_REF}"
+          docker pull "${IMAGE_DIGEST_REF}"
 
       - name: 安装 Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -72,10 +72,11 @@ jobs:
           set -Eeuo pipefail
           mkdir -p audit-results
           image="${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
-          repo_digest="$(docker image inspect "${IMAGE_REF}" --format '{{index .RepoDigests 0}}')"
+          repo_digest="$(docker image inspect "${IMAGE_DIGEST_REF}" --format '{{index .RepoDigests 0}}')"
           digest="${repo_digest##*@}"
           [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::无法取得待验证镜像 digest。"; exit 1; }
           image_by_digest="${image}@${digest}"
+          echo "IMAGE_DIGEST_REF=${image_by_digest}" >> "${GITHUB_ENV}"
           identity="https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@${GITHUB_REF}"
           cosign verify \
             --certificate-identity "${identity}" \
@@ -90,14 +91,14 @@ jobs:
         run: |
           set -Eeuo pipefail
           mkdir -p audit-results
-          docker buildx imagetools inspect "${IMAGE_REF}" | tee audit-results/manifest.txt
-          docker image inspect "${IMAGE_REF}" > audit-results/image-inspect.json
-          docker image inspect "${IMAGE_REF}" \
+          docker buildx imagetools inspect "${IMAGE_DIGEST_REF}" | tee audit-results/manifest.txt
+          docker image inspect "${IMAGE_DIGEST_REF}" > audit-results/image-inspect.json
+          docker image inspect "${IMAGE_DIGEST_REF}" \
             --format 'RepoDigests={{json .RepoDigests}}{{println}}OS={{.Os}}{{println}}Architecture={{.Architecture}}{{println}}Created={{.Created}}{{println}}Volumes={{json .Config.Volumes}}{{println}}Env={{json .Config.Env}}' \
             | tee audit-results/image-summary.txt
-          docker run --rm --entrypoint postgres "${IMAGE_REF}" --version \
+          docker run --rm --entrypoint postgres "${IMAGE_DIGEST_REF}" --version \
             | tee audit-results/postgres-version.txt
-          docker run --rm --entrypoint bash "${IMAGE_REF}" -lc '
+          docker run --rm --entrypoint bash "${IMAGE_DIGEST_REF}" -lc '
             echo "PGDATA=${PGDATA:-<未设置>}"
             echo "data_directory=$(postgres -C data_directory)"
             echo "--- PostgreSQL packages ---"
@@ -135,15 +136,15 @@ jobs:
           set -Eeuo pipefail
           trivy image --scanners vuln,secret --severity HIGH,CRITICAL \
             --format json --output audit-results/trivy-high-critical.json \
-            --exit-code 0 "${IMAGE_REF}"
+            --exit-code 0 "${IMAGE_DIGEST_REF}"
           trivy image --scanners vuln --format table \
             --output audit-results/trivy-vulnerabilities.txt \
-            --exit-code 0 "${IMAGE_REF}"
+            --exit-code 0 "${IMAGE_DIGEST_REF}"
           # 最终已发布镜像发现 HIGH/CRITICAL 漏洞时，审计工作流失败并提示需要处理。
           trivy image --scanners vuln --pkg-types os,library --ignore-unfixed --skip-files /usr/local/bin/gosu --severity HIGH,CRITICAL \
-            --exit-code 1 "${IMAGE_REF}" 2>&1 | tee audit-results/trivy-high-critical-gate.txt
+            --exit-code 1 "${IMAGE_DIGEST_REF}" 2>&1 | tee audit-results/trivy-high-critical-gate.txt
           trivy image --format cyclonedx \
-            --output audit-results/sbom.cdx.json "${IMAGE_REF}"
+            --output audit-results/sbom.cdx.json "${IMAGE_DIGEST_REF}"
 
       - name: 启动临时数据库并验证 pgvector
         shell: bash
@@ -154,7 +155,7 @@ jobs:
           trap cleanup EXIT
           docker run -d --name "${container}" \
             -e POSTGRES_PASSWORD='AuditOnly_ChangeMe_2026' \
-            "${IMAGE_REF}" >/dev/null
+            "${IMAGE_DIGEST_REF}" >/dev/null
 
           ready=false
           for attempt in $(seq 1 90); do
@@ -197,11 +198,11 @@ jobs:
           {
             echo "## PostgreSQL 镜像实物检查"
             echo
-            echo "- **镜像：** `${IMAGE_REF}`"
+            echo "- **镜像标签：** `${IMAGE_TAG}`"
             echo "- **预期 PostgreSQL 大版本：** `${EXPECTED_MAJOR}`"
             echo "- **检查时间：** `$(date -u '+%Y-%m-%d %H:%M:%S UTC')`"
             echo
-            echo "本次检查包括：manifest digest 与平台、镜像配置和 PGDATA、Debian 软件包、扩展文件、Cosign 镜像签名和 CycloneDX SBOM attestation 验证、Trivy HIGH/CRITICAL 漏洞与敏感信息扫描、CycloneDX SBOM，以及临时数据库启动和 pgvector/HNSW 实际运行测试。"
+            echo "本次检查包括：manifest digest 与平台、镜像配置和 PGDATA、Debian 软件包、扩展文件、Cosign 镜像签名和 CycloneDX SBOM attestation 验证、Trivy HIGH/CRITICAL 漏洞与敏感信息扫描、CycloneDX SBOM，以及临时数据库启动和 pgvector/HNSW 实际运行测试。后续扫描和运行测试均按已解析的不可变 digest 执行。"
             echo
             echo "详细输出保存在本次工作流的 `postgres-image-audit` artifact 中。"
             echo
