@@ -1,10 +1,10 @@
 services:
   db:
     # IMAGE_NAME 与 PG_MAJOR 在 .env 中统一配置；日常只更新同一大版本滚动标签。
-    image: ${DOCKERHUB_USERNAME:?请在 .env 设置 DOCKERHUB_USERNAME}/${IMAGE_NAME:-postgres-nas}:${IMAGE_TAG:?请在 .env 设置 IMAGE_TAG，例如 pg19}
+    image: ${DOCKERHUB_USERNAME:?请在 .env 设置 DOCKERHUB_USERNAME}/${IMAGE_NAME:-uyihub-postgis}:${IMAGE_TAG:?请在 .env 设置 IMAGE_TAG，例如 pg19}
     # 本流水线只发布 linux/amd64。
     platform: linux/amd64
-    container_name: ${CONTAINER_NAME:-postgres-nas}
+    container_name: ${CONTAINER_NAME:-postgres}
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
