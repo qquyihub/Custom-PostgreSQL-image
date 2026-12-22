@@ -50,7 +50,7 @@
 4. 确认扩展已启用：
 
    ```sql
-   \\dx vector
+   \dx vector
    ```
 
    也可以使用 SQL 查询确认：
