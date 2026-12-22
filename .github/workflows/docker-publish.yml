@@ -60,10 +60,14 @@ jobs:
       cleanup_majors: ${{ steps.plan.outputs.cleanup_majors }}
       build_majors: ${{ steps.plan.outputs.build_majors }}
       snapshot_date: ${{ steps.plan.outputs.snapshot_date }}
+      pinned_images: ${{ steps.plan.outputs.pinned_images }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 设置 Docker Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
       - name: 校验 Docker Hub Repository secrets 与 variables
         shell: bash
@@ -84,7 +88,7 @@ jobs:
 
       # 缓存目录内按 major 分文件；cache key 带 run_id/run_attempt，避免覆盖不可变缓存。
       - name: 恢复上一次成功构建的 digest 基线
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .digest-cache
           key: postgres-digest-baseline-${{ github.run_id }}-${{ github.run_attempt }}
@@ -253,63 +257,54 @@ jobs:
 
           # docker manifest inspect --verbose 输出单平台 Digest 或多平台 Digest 列表。
           # 多平台时取全部 manifest digest，排序后换行输出，避免返回顺序影响指纹。
-          manifest_digests() {
+          # 解析 OCI manifest list / 单平台 manifest 的顶层 digest。
+          # 构建时使用 repo:tag@sha256:digest，避免 tag 在 plan 与 build 之间被替换。
+          manifest_index_digest() {
             local image_ref="$1"
-            local inspect_json
-            if ! inspect_json="$(docker manifest inspect --verbose "${image_ref}" 2>&1)"; then
-              echo "::warning::暂时无法读取 ${image_ref} 的 manifest：${inspect_json}" >&2
+            local inspect_output
+            if ! inspect_output="$(docker buildx imagetools inspect "${image_ref}" 2>&1)"; then
+              echo "::error::无法读取上游镜像 ${image_ref}：${inspect_output}" >&2
               return 1
             fi
-            local digests
-            if ! digests="$(jq -er '
-              if type == "array" then
-                [ .[] | (.Digest // .digest // .Descriptor.digest // .descriptor.digest // empty) ]
-                | map(select(type == "string" and length > 0))
-                | sort | join("\n")
-              elif (.Descriptor.digest? // .descriptor.digest? // .Digest? // .digest? // null) != null then
-                (.Descriptor.digest // .descriptor.digest // .Digest // .digest)
-              elif (.manifests? // null) != null then
-                [ .manifests[] | .digest ] | sort | join("\n")
-              else
-                empty
-              end
-            ' <<< "${inspect_json}")"; then
-              echo "::warning::无法从 ${image_ref} 的 manifest 解析 digest。" >&2
+            local digest
+            digest="$(awk '$1 == "Digest:" { print $2; exit }' <<< "${inspect_output}")"
+            if [[ ! "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              echo "::error::无法从 ${image_ref} 解析完整顶层 digest。" >&2
               return 1
             fi
-            [[ -n "${digests}" ]] || return 1
-            printf '%s\n' "${digests}"
+            printf '%s' "${digest}"
           }
 
           # 快照日期只在 plan 生成一次，所有构建分支统一使用该输出。
           SNAPSHOT_DATE="$(TZ="${SNAPSHOT_TIMEZONE}" date +%Y%m%d)"
           BUILD_MAJORS=()
+          PINNED_IMAGES_JSON='{}'
           declare -A build_lookup=()
 
           for major in "${CANDIDATE_MAJORS[@]}"; do
             rows=()
             missing_items=()
 
+            # 无论是否将基础镜像变化纳入定时触发判断，构建时始终固定到本轮解析出的 digest。
+            base_digest="$(manifest_index_digest "postgres:${major}")"
+            base_ref="postgres:${major}@${base_digest}"
             if [[ "${CHECK_BASE_IMAGE}" == "true" ]]; then
-              if digest="$(manifest_digests "postgres:${major}")"; then
-                rows+=("base=${digest//$'\n'/,}")
-              else
-                rows+=("base=MISSING")
-                missing_items+=("base")
-              fi
+              rows+=("base=${base_digest}")
             else
               rows+=("base=SKIPPED_BY_CHECK_BASE_IMAGE")
             fi
 
+            component_refs_json='{}'
             for plugin in "${PLUGINS[@]}"; do
               image_ref="ghcr.io/pglayers/pgx-${plugin}:${major}"
-              if digest="$(manifest_digests "${image_ref}")"; then
-                rows+=("${plugin}=${digest//$'\n'/,}")
-              else
-                rows+=("${plugin}=MISSING")
-                missing_items+=("${plugin}")
-              fi
+              plugin_digest="$(manifest_index_digest "${image_ref}")"
+              pinned_ref="${image_ref}@${plugin_digest}"
+              component_refs_json="$(jq -cn --argjson current "${component_refs_json}" --arg key "${plugin}" --arg value "${pinned_ref}" '$current + {($key): $value}')"
+              rows+=("${plugin}=${plugin_digest}")
             done
+
+            PINNED_IMAGES_JSON="$(jq -cn --argjson current "${PINNED_IMAGES_JSON}" --arg major "${major}" --arg base "${base_ref}" --argjson components "${component_refs_json}" '$current + {($major): ({base: $base} + $components)}')"
+
 
             # 每个大版本单独保存可读组件列表；整个文件排序后再做 SHA-256 指纹。
             printf '%s\n' "${rows[@]}" | LC_ALL=C sort > ".pending/pg${major}.txt"
@@ -376,6 +371,7 @@ jobs:
             echo "cleanup_majors=${cleanup_json}" >> "${GITHUB_OUTPUT}"
             echo "build_majors=${build_json}" >> "${GITHUB_OUTPUT}"
             echo "snapshot_date=${SNAPSHOT_DATE}" >> "${GITHUB_OUTPUT}"
+            echo "pinned_images=${PINNED_IMAGES_JSON}" >> "${GITHUB_OUTPUT}"
           }
 
           # Job Summary：插件清单、所有官方 GA tag、活跃矩阵和逐版本动作。
@@ -402,7 +398,7 @@ jobs:
       # 把旧基线和本轮待提交 digest 一起传给 cleanup job。
       # 只有对应 PG major 构建成功后，cleanup 才会把该版本 pending 文件晋升为新基线。
       - name: 上传 plan 状态（digest 基线与待提交指纹）
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plan-state-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -412,15 +408,14 @@ jobs:
           retention-days: 3
           include-hidden-files: true
 
-  build-push:
-    name: 构建并推送 PG ${{ matrix.pg_major }}
+  validate_image:
+    name: 构建前扫描与集成测试 PG ${{ matrix.pg_major }}
     needs: plan
     if: ${{ needs.plan.outputs.build_majors != '[]' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
-      # 创建/更新构建失败 Issue 必须显式授予 issues: write。
-      issues: write
     strategy:
       fail-fast: false
       matrix:
@@ -428,13 +423,133 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 设置 QEMU
+        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
 
       - name: 设置 Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
       - name: 登录 Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 安装 Trivy
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          version="0.77.0"
+          archive="trivy_${version}_Linux-64bit.tar.gz"
+          curl --retry 3 --retry-all-errors --retry-delay 2 -fsSLo "/tmp/${archive}" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${version}/${archive}"
+          curl --retry 3 --retry-all-errors --retry-delay 2 -fsSLo /tmp/trivy_checksums.txt \
+            "https://github.com/aquasecurity/trivy/releases/download/v${version}/trivy_${version}_checksums.txt"
+          (cd /tmp && grep " ${archive}$" trivy_checksums.txt | sha256sum -c -)
+          tar -xzf "/tmp/${archive}" -C /tmp trivy
+          sudo install /tmp/trivy /usr/local/bin/trivy
+          trivy --version
+
+      - name: 对每个目标架构构建、扫描并运行集成测试
+        shell: bash
+        env:
+          PG_MAJOR: ${{ matrix.pg_major }}
+          PINNED_IMAGES: ${{ toJSON(fromJSON(needs.plan.outputs.pinned_images)[matrix.pg_major]) }}
+          BUILD_PLATFORMS: ${{ env.BUILD_PLATFORMS }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p validation-results
+          base_image="$(jq -er '.base' <<< "${PINNED_IMAGES}")"
+          pgvector_image="$(jq -er '.pgvector' <<< "${PINNED_IMAGES}")"
+          IFS=',' read -r -a platforms <<< "${BUILD_PLATFORMS}"
+
+          for platform in "${platforms[@]}"; do
+            safe_platform="${platform//\//-}"
+            image="local/postgres-audit:pg${PG_MAJOR}-${safe_platform}"
+            container="postgres-audit-${safe_platform}"
+            docker rm -f "${container}" >/dev/null 2>&1 || true
+
+            echo "## ${PG_MAJOR} / ${platform}" | tee -a validation-results/summary.txt
+            docker buildx build --pull --platform "${platform}" --load \
+              --build-arg "PG_MAJOR=${PG_MAJOR}" \
+              --build-arg "PG_BASE_IMAGE=${base_image}" \
+              --build-arg "PGVECTOR_IMAGE=${pgvector_image}" \
+              --tag "${image}" . 2>&1 | tee "validation-results/build-${safe_platform}.log"
+
+            trivy image --scanners vuln --severity HIGH,CRITICAL \
+              --format json --output "validation-results/trivy-${safe_platform}.json" \
+              --exit-code 0 "${image}"
+            trivy image --scanners vuln --severity HIGH,CRITICAL \
+              --exit-code 1 "${image}" 2>&1 | tee "validation-results/trivy-gate-${safe_platform}.txt"
+
+            docker run -d --name "${container}" \
+              -e POSTGRES_PASSWORD='AuditOnly_ChangeMe_2026' "${image}" >/dev/null
+            ready=false
+            for attempt in $(seq 1 90); do
+              if docker exec "${container}" pg_isready -U postgres -d postgres >/dev/null 2>&1; then
+                ready=true
+                break
+              fi
+              sleep 2
+            done
+            if [[ "${ready}" != true ]]; then
+              docker logs "${container}" | tee "validation-results/startup-${safe_platform}.log"
+              echo "::error::PG${PG_MAJOR} ${platform} 临时数据库未能在 180 秒内就绪。"
+              exit 1
+            fi
+
+            docker exec "${container}" psql -v ON_ERROR_STOP=1 -U postgres -d postgres \
+              -c "SELECT version();" \
+              -c "CREATE EXTENSION vector;" \
+              -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';" \
+              -c "CREATE TABLE vector_audit_test (id bigserial PRIMARY KEY, embedding vector(3));" \
+              -c "INSERT INTO vector_audit_test (embedding) VALUES ('[1,2,3]'), ('[2,3,4]'), ('[3,4,5]');" \
+              -c "CREATE INDEX vector_audit_hnsw ON vector_audit_test USING hnsw (embedding vector_cosine_ops);" \
+              -c "SELECT id, embedding <=> '[1,2,3]' AS cosine_distance FROM vector_audit_test ORDER BY embedding <=> '[1,2,3]' LIMIT 3;" \
+              | tee "validation-results/runtime-${safe_platform}.txt"
+
+            docker logs "${container}" > "validation-results/container-${safe_platform}.log" 2>&1
+            docker rm -f "${container}" >/dev/null
+          done
+
+      - name: 上传构建前验证报告
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: postgres-validation-pg${{ matrix.pg_major }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: validation-results/
+          if-no-files-found: warn
+          retention-days: 30
+
+  build-push:
+    name: 构建并推送 PG ${{ matrix.pg_major }}
+    needs:
+      - plan
+      - validate_image
+    if: ${{ needs.plan.outputs.build_majors != '[]' && needs.validate_image.result == 'success' }}
+    if: ${{ needs.plan.outputs.build_majors != '[]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # 创建/更新构建失败 Issue 必须显式授予 issues: write。
+      issues: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_major: ${{ fromJSON(needs.plan.outputs.build_majors) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 设置 Docker Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+
+      - name: 登录 Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -511,7 +626,7 @@ jobs:
       # 双标签：滚动 pg<major> 每次覆盖；日期快照只在不存在时创建；自定义别名按需附加。
       - name: 生成镜像标签与 OCI 元数据
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
           tags: |
@@ -523,19 +638,82 @@ jobs:
 
       - name: 构建并推送镜像
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./Dockerfile
           platforms: ${{ env.BUILD_PLATFORMS }}
           push: true
+          pull: true
+          sbom: true
+          provenance: mode=max
           build-args: |
             PG_MAJOR=${{ matrix.pg_major }}
+            PG_BASE_IMAGE=${{ fromJSON(needs.plan.outputs.pinned_images)[matrix.pg_major].base }}
+            PGVECTOR_IMAGE=${{ fromJSON(needs.plan.outputs.pinned_images)[matrix.pg_major].pgvector }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # 每个 PostgreSQL major 使用独立 GHA BuildKit 缓存 scope。
           cache-from: type=gha,scope=${{ matrix.pg_major }}
           cache-to: type=gha,mode=max,scope=${{ matrix.pg_major }}
+
+      - name: 安装 Trivy
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          version="0.77.0"
+          archive="trivy_${version}_Linux-64bit.tar.gz"
+          curl --retry 3 --retry-all-errors --retry-delay 2 -fsSLo "/tmp/${archive}" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${version}/${archive}"
+          curl --retry 3 --retry-all-errors --retry-delay 2 -fsSLo /tmp/trivy_checksums.txt \
+            "https://github.com/aquasecurity/trivy/releases/download/v${version}/trivy_${version}_checksums.txt"
+          (cd /tmp && grep " ${archive}$" trivy_checksums.txt | sha256sum -c -)
+          tar -xzf "/tmp/${archive}" -C /tmp trivy
+          sudo install /tmp/trivy /usr/local/bin/trivy
+
+      - name: 扫描最终推送镜像并生成 CycloneDX SBOM
+        id: final-audit
+        shell: bash
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -Eeuo pipefail
+          image_ref="${IMAGE}@${DIGEST}"
+          mkdir -p final-image-report
+          trivy image --scanners vuln --severity HIGH,CRITICAL \
+            --format json --output final-image-report/trivy-high-critical.json \
+            --exit-code 0 "${image_ref}"
+          trivy image --scanners vuln --severity HIGH,CRITICAL \
+            --exit-code 1 "${image_ref}" 2>&1 | tee final-image-report/trivy-gate.txt
+          trivy image --format cyclonedx \
+            --output final-image-report/sbom.cdx.json "${image_ref}"
+          printf '%s\n' "${image_ref}" > final-image-report/image-digest.txt
+
+      - name: 安装 Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: 使用 GitHub OIDC 对镜像签名并签署 SBOM 证明
+        shell: bash
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -Eeuo pipefail
+          image_ref="${IMAGE}@${DIGEST}"
+          cosign sign --yes "${image_ref}"
+          cosign attest --yes --type cyclonedx \
+            --predicate final-image-report/sbom.cdx.json "${image_ref}"
+          cosign version
+
+      - name: 上传最终镜像扫描报告与 SBOM
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: postgres-final-image-${{ matrix.pg_major }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: final-image-report/
+          if-no-files-found: warn
+          retention-days: 90
 
       # 该标记只有在本版本镜像成功推送后才上传；cleanup 用它决定是否晋升 digest 基线。
       - name: 记录成功构建的大版本
@@ -550,7 +728,7 @@ jobs:
 
       - name: 上传成功构建标记
         if: success()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-pg${{ matrix.pg_major }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/built-marker/pg${{ matrix.pg_major }}.txt
@@ -560,7 +738,7 @@ jobs:
       # 某个 PG major 构建失败时创建同标题 Issue；已有同标题未关闭 Issue 则追加评论。
       - name: 创建或更新构建失败 Issue
         if: failure()
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PG_MAJOR: ${{ matrix.pg_major }}
           SNAPSHOT_DATE: ${{ needs.plan.outputs.snapshot_date }}
@@ -612,14 +790,14 @@ jobs:
 
     steps:
       - name: 下载 plan 状态
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: plan-state-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/plan-state
 
       - name: 下载成功构建标记（失败或空矩阵时允许没有标记）
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: built-pg*-${{ github.run_attempt }}
           path: ${{ runner.temp }}/built-markers
@@ -654,7 +832,7 @@ jobs:
       # cache key 包含 run_id；仅成功推送的版本会晋升基线，失败版本下周会重新触发构建。
       - name: 保存成功构建后的 digest 基线
         if: ${{ steps.promote.outputs.updated == 'true' }}
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .digest-cache
           key: postgres-digest-baseline-${{ github.run_id }}-${{ github.run_attempt }}
