@@ -1,11 +1,11 @@
 # 所有外部基础层必须由构建工作流传入带 digest 的完整镜像引用。
 ARG PG_BASE_IMAGE
+ARG PGVECTOR_IMAGE
 FROM ${PG_BASE_IMAGE} AS postgres_base
 
 # Dockerfile 不支持在 COPY --from 的镜像引用参数中展开 ARG。
 # 因此先用动态 FROM 声明外部层，再由 COPY 按固定 stage alias 复制。
 # 新增插件时，在这里增加一个 FROM，在下方增加对应的一条 COPY。
-ARG PGVECTOR_IMAGE
 FROM ${PGVECTOR_IMAGE} AS pglayer_pgvector
 
 FROM postgres_base AS final
