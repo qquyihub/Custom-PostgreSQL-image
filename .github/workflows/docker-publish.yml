@@ -122,8 +122,9 @@ jobs:
       - name: 校验 Docker Hub Repository secrets 与 variables
         shell: bash
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          # PR 只运行只读验证，不向执行 PR 代码的 runner 注入 Docker Hub 凭据。
+          DOCKERHUB_USERNAME: ${{ github.event_name == 'pull_request' && 'not-used-for-pull-request' || secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ github.event_name == 'pull_request' && 'not-used-for-pull-request' || secrets.DOCKERHUB_TOKEN }}
           IMAGE_NAME: ${{ vars.IMAGE_NAME }}
           EVENT_NAME: ${{ github.event_name }}
           BUILD_PLATFORMS: ${{ vars.BUILD_PLATFORMS || 'linux/amd64,linux/arm64' }}
