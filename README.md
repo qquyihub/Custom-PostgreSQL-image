@@ -193,6 +193,7 @@ DROP TABLE IF EXISTS vector_test;
 ### GitHub Actions 权限隔离
 
 - 构建、漏洞扫描和数据库集成测试任务仅具有 `contents: read`，不持有 OIDC 签名权限或 Issue 写权限。
+- Pull Request 计划/验证任务不会注入 Docker Hub 用户名或访问令牌；只有可信发布任务才接收所需凭据。
 - 只有非 Pull Request 的可信发布事件会运行独立的签名任务；`id-token: write` 仅授予该任务，用于 Cosign keyless 签名和 SBOM attestation。
 - 工作流失败 Issue 由独立任务创建；`issues: write` 不授予构建或 PR 验证任务。
 - 快照清理与 digest 基线晋升必须等待构建和签名任务成功；任何失败、取消或签名异常都会阻止删除标签和更新基线。
