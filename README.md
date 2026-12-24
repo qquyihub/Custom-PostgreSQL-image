@@ -159,7 +159,7 @@ DROP TABLE IF EXISTS vector_test;
 | 输入 | 默认值 | 作用 |
 |---|---|---|
 | `force_majors` | 空 | 留空时按 `KEEP_MAJORS` 自动选择最新的官方 GA 大版本；填写逗号分隔的数字版本时，只构建指定版本，例如 `19,17`。指定版本必须是 Docker Hub 当前存在的官方纯数字 GA 标签。 |
-| `custom_tags` | 空 | 自定义标签后缀，工作流会自动组合为 `pg<版本号>-<后缀>`。例如 `force_majors=17`、`custom_tags=548` 会生成 `pg17-548`；选择多个版本时，会为每个版本生成对应标签。留空则不添加自定义标签。 |
+| `custom_tags` | 空 | 自定义标签后缀，工作流会自动组合为 `pg<版本号>-<后缀>`。例如 `force_majors=17`、`custom_tags=548` 会生成 `pg17-548`；选择多个版本时，会为每个版本生成对应标签。不能填写恰好 8 位的日期数字（YYYYMMDD），该格式保留给自动生成的不可变快照。留空则不添加自定义标签。 |
 
 ## 自动构建与发布规则
 
@@ -190,6 +190,13 @@ DROP TABLE IF EXISTS vector_test;
 
 所有外部 Actions 均固定到完整 40 位提交 SHA，并保留上游版本注释。Dependabot 每周检查 GitHub Actions 更新，通过 Pull Request 提交升级，不会绕过审查直接修改工作流。
 
+### GitHub Actions 权限隔离
+
+- 构建、漏洞扫描和数据库集成测试任务仅具有 `contents: read`，不持有 OIDC 签名权限或 Issue 写权限。
+- 只有非 Pull Request 的可信发布事件会运行独立的签名任务；`id-token: write` 仅授予该任务，用于 Cosign keyless 签名和 SBOM attestation。
+- 工作流失败 Issue 由独立任务创建；`issues: write` 不授予构建或 PR 验证任务。
+- 快照清理与 digest 基线晋升必须等待构建和签名任务成功；任何失败、取消或签名异常都会阻止删除标签和更新基线。
+
 ### 最终镜像漏洞扫描
 
 发布前对每个目标架构构建的最终镜像执行 Trivy HIGH、CRITICAL 漏洞与敏感信息扫描，并生成该架构的 CycloneDX SBOM；发现高危敏感信息或有修复版本的 OS / 应用库 HIGH、CRITICAL 漏洞时阻断发布。推送后再按不可变 digest 对最终镜像复查。完整报告保留 OS 与 Go 等二进制组件的发现；当前仅对官方基础镜像中的 `/usr/local/bin/gosu` 设置门禁例外：Trivy 会把 gosu 所用 Go 标准库的漏洞元数据列出，但无法判断这些网络/TLS 等代码路径是否可达。该文件的发现仍完整保留在扫描报告中，必须人工审查；这不是将其标记为无漏洞。无修复版本的 OS 漏洞也保留在报告中，不会被误称为已修复。
@@ -211,9 +218,9 @@ BuildKit 发布时生成 SBOM 和 provenance 证明。推送后再生成 Cyclone
 本地验证示例（先安装 Cosign，并替换镜像名称和 digest）：
 
 ```bash
-cosign verify --certificate-identity-regexp '^https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@refs/heads/main$' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' <DOCKERHUB_USERNAME>/<IMAGE_NAME>@sha256:<镜像摘要>
+cosign verify --certificate-identity-regexp '^https://github.com/qquyihub/Custom-PostgreSQL-image/.github/workflows/docker-publish.yml@refs/heads/main$' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' <DOCKERHUB_USERNAME>/<IMAGE_NAME>@sha256:<镜像摘要>
 
-cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https://github.com/qquyihub/pg/.github/workflows/docker-publish.yml@refs/heads/main$' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' <DOCKERHUB_USERNAME>/<IMAGE_NAME>@sha256:<镜像摘要>
+cosign verify-attestation --type cyclonedx --certificate-identity-regexp '^https://github.com/qquyihub/Custom-PostgreSQL-image/.github/workflows/docker-publish.yml@refs/heads/main$' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' <DOCKERHUB_USERNAME>/<IMAGE_NAME>@sha256:<镜像摘要>
 ```
 
 签名绑定不可变 digest，而不是可变的 pg18 标签。镜像更新后应使用新 digest 验证。
