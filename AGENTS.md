@@ -96,6 +96,9 @@ stage alias、构建参数和临时目录中的 layer 名称必须一一对应�
 - Trivy 在同一 job 内只安装一次并重复使用。
 - Docker Hub 登录用户名和访问令牌仅使用 GitHub Actions Repository secrets；镜像仓库名称及非敏感构建策略使用 Repository variables。
 - `IMAGE_NAME` 必须由 Repository variable 提供，不得在工作流或文档中写入具体仓库名。
+- 构建/验证矩阵任务仅使用 `contents: read`；`id-token: write` 仅授予非 PR 的独立签名任务，`issues: write` 仅授予独立失败报告任务。
+- 快照清理和 digest 基线晋升必须在构建与签名成功后执行；任一任务失败或取消时不得执行破坏性清理。
+- 自定义标签后缀不得恰好是 8 位日期数字，以免与自动生成的 `YYYYMMDD` 快照标签发生命名冲突。
 - 保持最小权限，外部输入先校验再用于 shell 操作。
 
 ## 6. 许可证与验证要求
