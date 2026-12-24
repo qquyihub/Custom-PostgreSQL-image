@@ -832,7 +832,7 @@ jobs:
             --output final-image-report/sbom.cdx.json "${image_ref}"
           printf '%s\n' "${image_ref}" > final-image-report/image-digest.txt
 
-remove inline Cosign      - name: 上传最终镜像扫描报告与 SBOM
+      - name: 上传最终镜像扫描报告与 SBOM
         if: ${{ github.event_name != 'pull_request' && (always()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
