@@ -870,7 +870,7 @@ jobs:
         id: ready
         shell: bash
         env:
-          EXPECTED_IMAGE_PREFIX: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}@sha256:
+          EXPECTED_IMAGE_PREFIX: "${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}@sha256:"
           PG_MAJOR: ${{ matrix.pg_major }}
           BUILD_RESULT: ${{ needs.build-push.result }}
         run: |
