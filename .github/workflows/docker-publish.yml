@@ -62,6 +62,7 @@ jobs:
   plan:
     name: 发现版本与检测上游变化
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
 
@@ -78,6 +79,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 固定 BuildKit 镜像 digest
         id: buildkit
@@ -133,6 +136,13 @@ jobs:
               exit 1
               ;;
           esac
+          [[ "${KEEP_SNAPSHOTS}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::KEEP_SNAPSHOTS 必须是正整数。"; exit 1; }
+          [[ "${CHECK_BASE_IMAGE}" == "true" || "${CHECK_BASE_IMAGE}" == "false" ]] || { echo "::error::CHECK_BASE_IMAGE 只能是 true 或 false。"; exit 1; }
+          [[ "${DELETE_RETIRED_MAJORS}" == "true" || "${DELETE_RETIRED_MAJORS}" == "false" ]] || { echo "::error::DELETE_RETIRED_MAJORS 只能是 true 或 false。"; exit 1; }
+          if [[ ! "${SNAPSHOT_TIMEZONE}" =~ ^[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)*$ || ! -f "/usr/share/zoneinfo/${SNAPSHOT_TIMEZONE}" ]]; then
+            echo "::error::SNAPSHOT_TIMEZONE 必须是有效的 IANA 时区。"
+            exit 1
+          fi
           if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${GITHUB_REF}" != "refs/heads/main" ]]; then
             echo "::error::安全策略要求只能从 main 分支手动运行镜像发布工作流。"
             exit 1
@@ -199,7 +209,8 @@ jobs:
               echo "::error::Dockerfile 缺少全局 ARG ${image_arg}。"
               exit 1
             }
-            grep -Fq "FROM ${${image_arg}} AS pglayer_${plugin}" Dockerfile || {
+            expected_from="FROM \${${image_arg}} AS pglayer_${plugin}"
+            grep -Fq -- "${expected_from}" Dockerfile || {
               echo "::error::Dockerfile 缺少使用 ${image_arg} 的 pglayer_${plugin} FROM stage。"
               exit 1
             }
@@ -307,6 +318,10 @@ jobs:
           if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${custom_tags}" ]]; then
             if [[ ! "${custom_tags}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
               echo "::error::custom_tags 格式无效：${custom_tags}；只允许字母、数字、下划线、点和连字符，且不能包含逗号或冒号。"
+              exit 1
+            fi
+            if [[ "${custom_tags}" =~ ^[0-9]{8}$ ]]; then
+              echo "::error::custom_tags 不能是 8 位日期数字；YYYYMMDD 标签保留给自动生成的不可变快照。"
               exit 1
             fi
             for custom_major in "${CANDIDATE_MAJORS[@]}"; do
@@ -501,8 +516,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      issues: write
-      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -511,6 +524,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 设置 QEMU（仅非原生架构需要）
         if: ${{ env.BUILD_PLATFORMS != 'linux/amd64' }}
@@ -817,25 +832,7 @@ jobs:
             --output final-image-report/sbom.cdx.json "${image_ref}"
           printf '%s\n' "${image_ref}" > final-image-report/image-digest.txt
 
-      - name: 安装 Cosign
-        if: ${{ github.event_name != 'pull_request' }}
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-
-      - name: 使用 GitHub OIDC 对镜像签名并签署 SBOM 证明
-        if: ${{ github.event_name != 'pull_request' }}
-        shell: bash
-        env:
-          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          set -Eeuo pipefail
-          image_ref="${IMAGE}@${DIGEST}"
-          cosign sign --yes "${image_ref}"
-          cosign attest --yes --type cyclonedx \
-            --predicate final-image-report/sbom.cdx.json "${image_ref}"
-          cosign version
-
-      - name: 上传最终镜像扫描报告与 SBOM
+remove inline Cosign      - name: 上传最终镜像扫描报告与 SBOM
         if: ${{ github.event_name != 'pull_request' && (always()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -844,9 +841,89 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
-      # 该标记只有在本版本镜像成功推送后才上传；cleanup 用它决定是否晋升 digest 基线。
-      - name: 记录成功构建的大版本
-        if: ${{ github.event_name != 'pull_request' && (success()) }}
+  # OIDC 签名权限只授予可信发布事件的专用任务。
+  sign-image:
+    name: 签名并证明 PG ${{ matrix.pg_major }}
+    needs:
+      - plan
+      - build-push
+    if: ${{ always() && needs.plan.result == 'success' && github.event_name != 'pull_request' && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_major: ${{ fromJSON(needs.plan.outputs.build_majors) }}
+
+    steps:
+      - name: 下载最终镜像扫描报告与 SBOM
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: postgres-final-image-${{ matrix.pg_major }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: final-image-report
+
+      - name: 校验签名输入
+        id: ready
+        shell: bash
+        env:
+          EXPECTED_IMAGE_PREFIX: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}@sha256:
+          PG_MAJOR: ${{ matrix.pg_major }}
+          BUILD_RESULT: ${{ needs.build-push.result }}
+        run: |
+          set -Eeuo pipefail
+          if [[ ! -s final-image-report/image-digest.txt || ! -s final-image-report/sbom.cdx.json ]]; then
+            if [[ "${BUILD_RESULT}" == "success" ]]; then
+              echo "::error::PG${PG_MAJOR} 构建成功但最终镜像摘要或 SBOM 缺失。"
+              exit 1
+            fi
+            echo "::notice::PG${PG_MAJOR} 没有完整的最终扫描报告或 SBOM；构建阶段失败，跳过签名。"
+            echo "ready=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          image_ref="$(cat final-image-report/image-digest.txt)"
+          case "${image_ref}" in
+            "${EXPECTED_IMAGE_PREFIX}"*) ;;
+            *)
+              echo "::error::最终镜像引用不属于预期 Docker Hub 命名空间。"
+              exit 1
+              ;;
+          esac
+          digest="${image_ref##*@sha256:}"
+          [[ "${digest}" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::最终镜像 digest 格式无效。"; exit 1; }
+          echo "image_ref=${image_ref}" >> "${GITHUB_OUTPUT}"
+          echo "ready=true" >> "${GITHUB_OUTPUT}"
+
+      - name: 登录 Docker Hub（仅用于写入签名与证明）
+        if: ${{ steps.ready.outputs.ready == 'true' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 安装 Cosign
+        if: ${{ steps.ready.outputs.ready == 'true' }}
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: 使用 GitHub OIDC 对镜像 digest 签名并签署 SBOM 证明
+        if: ${{ steps.ready.outputs.ready == 'true' }}
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.ready.outputs.image_ref }}
+        run: |
+          set -Eeuo pipefail
+          cosign sign --yes "${IMAGE_REF}"
+          cosign attest --yes --type cyclonedx \
+            --predicate final-image-report/sbom.cdx.json "${IMAGE_REF}"
+          cosign version
+
+      # 只有构建、扫描、签名与 SBOM attestation 全部成功，才生成成功构建标记。
+      - name: 记录成功签名的大版本
+        if: ${{ steps.ready.outputs.ready == 'true' && success() }}
         shell: bash
         env:
           PG_MAJOR: ${{ matrix.pg_major }}
@@ -855,8 +932,8 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/built-marker"
           printf '%s\n' "${PG_MAJOR}" > "${RUNNER_TEMP}/built-marker/pg${PG_MAJOR}.txt"
 
-      - name: 上传成功构建标记
-        if: ${{ github.event_name != 'pull_request' && (success()) }}
+      - name: 上传成功签名标记
+        if: ${{ steps.ready.outputs.ready == 'true' && success() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-pg${{ matrix.pg_major }}-${{ github.run_attempt }}
@@ -864,26 +941,44 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # 某个 PG major 构建失败时创建同标题 Issue；已有同标题未关闭 Issue 则追加评论。
-      - name: 创建或更新构建失败 Issue
-        if: ${{ github.event_name != 'pull_request' && (failure()) }}
+  # Issue 写权限与镜像构建/签名任务分离。
+  report-workflow-failure:
+    name: 报告镜像工作流失败
+    needs:
+      - plan
+      - build-push
+      - sign-image
+    if: ${{ always() && !cancelled() && github.event_name != 'pull_request' && (needs.plan.result == 'failure' || needs.build-push.result == 'failure' || needs.sign-image.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: 创建或更新工作流失败 Issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          PG_MAJOR: ${{ matrix.pg_major }}
-          SNAPSHOT_DATE: ${{ needs.plan.outputs.snapshot_date }}
-          SNAPSHOT_TIMEZONE: ${{ env.SNAPSHOT_TIMEZONE }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          BUILD_RESULT: ${{ needs.build-push.result }}
+          SIGN_RESULT: ${{ needs.sign-image.result }}
         with:
           script: |
-            const title = "[PostgreSQL] 自定义镜像构建失败";
+            const title = "[PostgreSQL] 自定义镜像工作流失败";
+            const stage = process.env.PLAN_RESULT === "failure"
+              ? "版本发现与上游检查"
+              : process.env.BUILD_RESULT === "failure"
+                ? "镜像构建、漏洞扫描或数据库集成测试"
+                : "Cosign 签名或 SBOM 证明";
             const body = [
-              `PostgreSQL **${process.env.PG_MAJOR}** 的自定义镜像构建或推送失败。`,
+              `PostgreSQL 自定义镜像工作流在 **${stage}** 阶段失败。`,
               "",
-              `- 快照日期：\`${process.env.SNAPSHOT_DATE}\`（${process.env.SNAPSHOT_TIMEZONE}）`,
-              `- 工作流运行：${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`, 
-              "- 请首先核对 pglayers 官方扩展目录/支持矩阵，确认 Dockerfile 中列出的全部插件是否都已发布该 PostgreSQL 大版本的镜像层。",
-              "- 同时检查 Docker Hub Secrets、Dockerfile 构建日志与 PostgreSQL 版本兼容性。",
+              `- plan：${process.env.PLAN_RESULT}`,
+              `- build-push：${process.env.BUILD_RESULT}`,
+              `- sign-image：${process.env.SIGN_RESULT}`,
+              `- 工作流运行：${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
               "",
-              "本 Issue 由 GitHub Actions 自动创建；后续同标题失败会追加评论，不重复创建开放 Issue。"
+              "请进入对应运行记录检查失败 job 的日志和验证报告。",
+              "本 Issue 由 GitHub Actions 自动创建；同标题的开放 Issue 会追加评论，不重复创建。"
             ].join("\n");
             const { owner, repo } = context.repo;
             const issues = await github.paginate(github.rest.issues.listForRepo, {
@@ -900,10 +995,10 @@ jobs:
                 issue_number: existing.number,
                 body
               });
-              core.info(`已向现有 Issue #${existing.number} 追加本次 PG${process.env.PG_MAJOR} 构建失败信息。`);
+              core.info(`已向现有 Issue #${existing.number} 追加工作流失败信息。`);
             } else {
               const created = await github.rest.issues.create({ owner, repo, title, body });
-              core.info(`已创建构建失败 Issue #${created.data.number}。`);
+              core.info(`已创建工作流失败 Issue #${created.data.number}。`);
             }
 
 
@@ -912,9 +1007,12 @@ jobs:
     needs:
       - plan
       - build-push
-    # build-push 即使因空矩阵而 Skipped，也执行 cleanup；plan 失败则不做任何破坏性操作。
-    if: ${{ always() && needs.plan.result == 'success' && github.event_name != 'pull_request' }}
+      - sign-image
+    # 仅当构建/签名成功，或本轮没有需要构建的版本时，才允许清理标签和晋升基线。
+    # 任一矩阵失败、取消或签名异常都会阻止破坏性清理。
+    if: ${{ always() && needs.plan.result == 'success' && github.event_name != 'pull_request' && (needs.build-push.result == 'success' || needs.build-push.result == 'skipped') && (needs.sign-image.result == 'success' || needs.sign-image.result == 'skipped') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
 
