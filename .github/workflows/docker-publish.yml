@@ -542,7 +542,7 @@ jobs:
 
       # 让 shell 中的 docker buildx build 能使用 GitHub Actions 缓存后端。
       - name: 暴露 GitHub Actions 缓存运行时
-        uses: crazy-max/ghaction-github-runtime@3cb05d89e1f492524af3d41a1c98c83bc3025124 # v3
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
 
       - name: 登录 Docker Hub
         if: ${{ github.event_name != 'pull_request' }}
